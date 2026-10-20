@@ -94,6 +94,31 @@ export async function openTick(userId: string, now: number): Promise<number> {
     Math.max(0, Math.ceil((now - startedAt) / 1000)),
   );
   if (elapsed === 0) return balanceSeconds(userId);
+  return advanceAndBill(userId, startedAt, now, elapsed);
+}
+
+/**
+ * Dedicated-rental tick: the user pays instance uptime, not page-open time,
+ * so the shared clock is advanced WITHOUT debiting (a later return to the
+ * shared pod must not retroactively bill the rental window).
+ */
+export async function openTickHold(userId: string, now: number): Promise<number> {
+  const startedAt = await getOpenBilledAt(userId);
+  if (startedAt === null) {
+    await setOpenBilledAt(userId, now);
+    return balanceSeconds(userId);
+  }
+  if (activeStreams.has(userId)) return balanceSeconds(userId);
+  await claimClock(userId, startedAt, now);
+  return balanceSeconds(userId);
+}
+
+async function advanceAndBill(
+  userId: string,
+  startedAt: number,
+  now: number,
+  elapsed: number,
+): Promise<number> {
   // Claim the window atomically (compare-and-set) BEFORE debiting: a
   // concurrent heartbeat (client retry) or a resumeStream advancing the
   // clock under us must not bill the same seconds twice. Losing the CAS

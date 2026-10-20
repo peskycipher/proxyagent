@@ -20,6 +20,7 @@ import { default as handler } from "./.open-next/worker.js";
 // path (`wrangler deploy`, dry-run verified) bundles and exports PodController
 // correctly with no warning — no source change is needed.
 export { PodController } from "@/lib/pod/PodController";
+export { UserPodController } from "@/lib/gpu/UserPodController";
 export default {
   fetch: handler.fetch,
 } satisfies ExportedHandler;

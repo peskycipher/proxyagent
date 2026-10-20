@@ -1,0 +1,144 @@
+/**
+ * Dedicated-GPU data layer: per-user-per-cluster credit balances
+ * (gpu_balances) and the user's current rental row (user_pods).
+ *
+ * Balance semantics mirror lib/credits.ts for the shared pool: whole
+ * seconds, never negative, every move audited in credit_txns (reason
+ * "gpu_purchase"/"gpu_uptime", ref carries cluster/instance ids).
+ */
+
+import { getDb, newId } from "@/lib/db";
+
+export type PodState = "off" | "starting" | "running";
+
+export interface GpuPodRow {
+  user_id: string;
+  cluster_id: string;
+  instance_id: number | null;
+  state: PodState;
+  endpoint: string | null;
+  api_key: string | null;
+  billed_upto: number | null;
+  last_activity_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export async function gpuBalance(userId: string, clusterId: string): Promise<number> {
+  const row = await (await getDb()).get<{ balance_seconds: number }>(
+    "SELECT balance_seconds FROM gpu_balances WHERE user_id = ? AND cluster_id = ?",
+    userId,
+    clusterId,
+  );
+  return row?.balance_seconds ?? 0;
+}
+
+export async function gpuBalances(userId: string): Promise<Record<string, number>> {
+  const rows = await (await getDb()).all<{ cluster_id: string; balance_seconds: number }>(
+    "SELECT cluster_id, balance_seconds FROM gpu_balances WHERE user_id = ?",
+    userId,
+  );
+  return Object.fromEntries(rows.map((r) => [r.cluster_id, r.balance_seconds]));
+}
+
+/** Atomically add purchased seconds to a cluster balance (idempotent-safe upsert). */
+export async function creditGpu(
+  userId: string,
+  clusterId: string,
+  seconds: number,
+  ref: string,
+): Promise<void> {
+  if (!Number.isInteger(seconds) || seconds <= 0) throw new Error("credit delta must be a positive integer");
+  const now = Date.now();
+  await (await getDb()).batch([
+    {
+      sql: `INSERT INTO gpu_balances (user_id, cluster_id, balance_seconds) VALUES (?,?,?)
+            ON CONFLICT(user_id, cluster_id) DO UPDATE SET balance_seconds = balance_seconds + excluded.balance_seconds`,
+      params: [userId, clusterId, seconds],
+    },
+    {
+      sql: "INSERT INTO credit_txns (id, user_id, delta_seconds, reason, ref, created_at) VALUES (?,?,?,?,?,?)",
+      params: [newId("txn"), userId, seconds, "gpu_purchase", `gpu:${clusterId}:${ref}`, now],
+    },
+  ]);
+}
+
+/**
+ * Debit consumed uptime, clamped at the remaining balance (a tick that
+ * outlasts the balance bills exactly what was left, never overdrafts).
+ * Returns the seconds actually billed.
+ */
+export async function debitGpu(
+  userId: string,
+  clusterId: string,
+  seconds: number,
+  ref: string,
+): Promise<number> {
+  if (!Number.isInteger(seconds) || seconds <= 0) return 0;
+  const db = await getDb();
+  const bal = await gpuBalance(userId, clusterId);
+  const billed = Math.min(bal, seconds);
+  if (billed <= 0) return 0;
+  await db.batch([
+    {
+      sql: "UPDATE gpu_balances SET balance_seconds = balance_seconds - ? WHERE user_id = ? AND cluster_id = ?",
+      params: [billed, userId, clusterId],
+    },
+    {
+      sql: "INSERT INTO credit_txns (id, user_id, delta_seconds, reason, ref, created_at) VALUES (?,?,?,?,?,?)",
+      params: [newId("txn"), userId, -billed, "gpu_uptime", ref, Date.now()],
+    },
+  ]);
+  return billed;
+}
+
+// ---------------------------------------------------------------- user_pods --
+
+export async function getPodRow(userId: string): Promise<GpuPodRow | undefined> {
+  return (
+    (await (await getDb()).get<GpuPodRow>("SELECT * FROM user_pods WHERE user_id = ?", userId)) ?? undefined
+  );
+}
+
+/** Create-or-replace the user's rental row (one dedicated instance at a time). */
+export async function putPodRow(
+  userId: string,
+  patch: Partial<Omit<GpuPodRow, "user_id" | "created_at" | "updated_at">>,
+): Promise<void> {
+  const now = Date.now();
+  const existing = await getPodRow(userId);
+  if (!existing) {
+    await (await getDb()).run(
+      `INSERT INTO user_pods (user_id, cluster_id, instance_id, state, endpoint, api_key, billed_upto, last_activity_at, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      userId,
+      patch.cluster_id ?? "",
+      patch.instance_id ?? null,
+      patch.state ?? "off",
+      patch.endpoint ?? null,
+      patch.api_key ?? null,
+      patch.billed_upto ?? null,
+      patch.last_activity_at ?? null,
+      now,
+      now,
+    );
+    return;
+  }
+  const keys = Object.keys(patch) as (keyof typeof patch)[];
+  if (keys.length === 0) return;
+  await (await getDb()).run(
+    `UPDATE user_pods SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE user_id = ?`,
+    ...keys.map((k) => patch[k]),
+    now,
+    userId,
+  );
+}
+
+/** Chat heartbeat: push the idle deadline forward. Fire-and-forget callers. */
+export async function touchPodActivity(userId: string): Promise<void> {
+  await (await getDb()).run(
+    "UPDATE user_pods SET last_activity_at = ? WHERE user_id = ? AND state != 'off'",
+    Date.now(),
+    userId,
+  );
+}

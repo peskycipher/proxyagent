@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Composer from "@/components/chat/composer";
 import BuyCreditsModal from "@/components/chat/buy-credits-modal";
+import MyGpuModal from "@/components/chat/my-gpu-modal";
 import LowBalanceToast from "@/components/chat/low-balance-toast";
 import MessageList from "@/components/chat/message-list";
 import ProfilePanel from "@/components/chat/profile-panel";
@@ -115,6 +116,8 @@ export default function ChatClient({
   const [lowToastDismissed, setLowToastDismissed] = useState(false);
   /** Buy-credits modal (opens from the countdown section). */
   const [buyOpen, setBuyOpen] = useState(false);
+  /** My-GPU modal: rent/destroy a personal vast.ai instance. */
+  const [gpuOpen, setGpuOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
 
@@ -498,6 +501,15 @@ export default function ChatClient({
             </svg>
           </button>
           <div className="chat-topbar-title">Chat</div>
+          <button
+            type="button"
+            className="btn"
+            style={{ marginLeft: "auto" }}
+            onClick={() => setGpuOpen(true)}
+            aria-haspopup="dialog"
+          >
+            My GPU
+          </button>
         </div>
         {/* Low-balance banner: top of the chat container, full width. */}
         {balance !== null && balance < LOW_BALANCE_SECONDS && !lowToastDismissed && (
@@ -507,6 +519,9 @@ export default function ChatClient({
         <MessageList messages={messages} status={status} error={error} streaming={streaming} bottomRef={bottomRef} />
         <Composer input={input} setInput={setInput} streaming={streaming} onSend={send} />
       </section>
+
+      {/* My-GPU modal: model + recommended cluster, per-GPU packs, rent/destroy. */}
+      {gpuOpen && <MyGpuModal onClose={() => setGpuOpen(false)} />}
 
       {/* Buy-credits modal: purchase without leaving the chat thread. */}
       {buyOpen && (

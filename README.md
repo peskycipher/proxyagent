@@ -10,6 +10,7 @@ Metered, uncensored LLM chat service. Next.js App Router + SQLite + CryptAPI cry
 - **Payments**: CryptAPI hosted gateway. `POST /api/purchases` creates a pending purchase + payment address; the signed webhook at `/api/webhooks/gateway/<GATEWAY_WEBHOOK_SECRET>` confirms and credits. Underpayments (vs block price, 2% tolerance) are marked `underpaid` and not credited.
 - **Profile & accounts**: avatar (uploaded picture, or the linked Google/GitHub account's photo as fallback), optional public username, and linked OAuth accounts (verified-email gated; link/unlink from profile settings). Light/dark theme, persisted.
 - **Pod automation**: first chat request ensures the pod is running (`POST /v2/pods/{id}/action` start) and polls `llama-server /health`; an idle stopper halts the pod after `POD_IDLE_TIMEOUT_SECONDS` (default 10 min).
+- **Dedicated GPUs (per-user vast.ai rentals)**: the chat's "My GPU" modal lists the model and the recommended GPU clusters (the `vast.sh` recommendation table, `lib/gpu/catalog.ts`), sells **per-GPU credit packs** at that cluster's instance $/h (same block sizes/discounts as shared tiers; `purchases.cluster_id` → `gpu_balances` on webhook confirm), and rents a personal vast.ai instance under the platform key — the Worker port of vast.sh's flow (`lib/gpu/provision.ts`: `POST /api/v0/bundles/` offer search → `PUT /api/v0/asks/{id}/` create with the Strata onstart script + per-instance API key). A per-user `UserPodController` DO alarms every 30s: it debits `gpu_balances` for wall-clock uptime and destroys the instance on idle timeout or zero balance (destroy-immediately policy — next start re-rents and re-downloads weights). While a rental runs, chat streams to the user's own endpoint (its uptime billing replaces stream/page-open debits; page-open presence only advances the shared clock unpaid). Requires `VAST_API_KEY`.
 - **Security**: pod URL, Runpod key and gateway secret are server-side only; webhook RSA-SHA256 signature verified; credits never float (integer seconds); balance can never go negative (transactional debit).
 
 ## Setup
@@ -36,8 +37,12 @@ CryptAPI must be able to reach your dev machine: run behind a tunnel (e.g. `clou
 |---|---|---|
 | `POST /api/auth/signup` | – | create account |
 | `GET /api/me` | ✓ | balance |
-| `POST /api/purchases` | ✓ | create charge `{hours, coin}` |
+| `POST /api/purchases` | ✓ | create charge `{hours, coin, clusterId?}` (`clusterId` = per-GPU pack) |
 | `GET /api/purchases/:id` | ✓ | purchase status |
 | `GET /api/webhooks/gateway/:secret` | signature | CryptAPI callback (responds `*ok*`) |
 | `POST /api/chat` | ✓ | SSE stream `{chatId?, message}`; events: `status`, `chat_meta`, `token`, `done`, `error` |
-| `GET /api/chats`, `GET /api/chats/:id` | ✓ | chat history |# proxyagent
+| `GET /api/chats`, `GET /api/chats/:id` | ✓ | chat history |
+| `GET /api/gpu/options` | ✓ | models, recommended GPU clusters + pack prices, balances, rental status |
+| `POST /api/gpu/start` | ✓ | rent a dedicated instance `{clusterId}` (needs paid time for it) |
+| `GET /api/gpu/status` | ✓ | reconcile rental: state, endpoint, uptime billing, idle/zero destroy |
+| `POST /api/gpu/stop` | ✓ | destroy the rental now (unspent pack time stays banked) |# proxyagent

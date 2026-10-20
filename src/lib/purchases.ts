@@ -1,6 +1,7 @@
 import { getDb, newId, type DbStmt } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { priceUsdCents, secondsForBlock, tierFor } from "@/lib/pricing";
+import { clusterById, packUsdCents } from "@/lib/gpu/catalog";
 
 export interface PurchaseRow {
   id: string;
@@ -14,6 +15,8 @@ export interface PurchaseRow {
   confirmed_at: number | null;
   gateway_ref: string | null;
   nonce: string | null;
+  /** Set for per-GPU credit packs; credits gpu_balances instead of the shared pool. */
+  cluster_id: string | null;
 }
 
 export async function createPurchase(
@@ -21,24 +24,27 @@ export async function createPurchase(
   hours: number,
   coin: string,
   nonce?: string,
+  clusterId?: string,
 ): Promise<PurchaseRow> {
   tierFor(hours); // throws for unknown block sizes
+  if (clusterId && !clusterById(clusterId)) throw new Error(`Unknown cluster: ${clusterId}`);
   const row: PurchaseRow = {
     id: newId("pur"),
     user_id: userId,
     coin,
     address_in: null,
     seconds: secondsForBlock(hours),
-    amount_usd_cents: priceUsdCents(hours),
+    amount_usd_cents: clusterId ? packUsdCents(clusterId, hours) : priceUsdCents(hours),
     status: "pending",
     created_at: Date.now(),
     confirmed_at: null,
     gateway_ref: null,
     nonce: nonce ?? null,
+    cluster_id: clusterId ?? null,
   };
   await (await getDb()).run(
-    "INSERT INTO purchases (id, user_id, coin, address_in, seconds, amount_usd_cents, status, created_at, nonce) VALUES (?,?,?,?,?,?,?,?,?)",
-    row.id, row.user_id, row.coin, null, row.seconds, row.amount_usd_cents, "pending", row.created_at, row.nonce,
+    "INSERT INTO purchases (id, user_id, coin, address_in, seconds, amount_usd_cents, status, created_at, nonce, cluster_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+    row.id, row.user_id, row.coin, null, row.seconds, row.amount_usd_cents, "pending", row.created_at, row.nonce, row.cluster_id,
   );
   return row;
 }
@@ -112,14 +118,28 @@ export async function confirmPurchase(
     },
   ];
   if (status === "confirmed") {
+    // Per-GPU packs credit the cluster balance; shared blocks the account pool.
     stmts.push(
-      {
-        sql: "UPDATE users SET balance_seconds = balance_seconds + ? WHERE id = ?",
-        params: [purchase.seconds, purchase.user_id],
-      },
+      purchase.cluster_id
+        ? {
+            sql: `INSERT INTO gpu_balances (user_id, cluster_id, balance_seconds) VALUES (?,?,?)
+                  ON CONFLICT(user_id, cluster_id) DO UPDATE SET balance_seconds = balance_seconds + excluded.balance_seconds`,
+            params: [purchase.user_id, purchase.cluster_id, purchase.seconds],
+          }
+        : {
+            sql: "UPDATE users SET balance_seconds = balance_seconds + ? WHERE id = ?",
+            params: [purchase.seconds, purchase.user_id],
+          },
       {
         sql: "INSERT INTO credit_txns (id, user_id, delta_seconds, reason, ref, created_at) VALUES (?,?,?,?,?,?)",
-        params: [newId("txn"), purchase.user_id, purchase.seconds, `purchase:${purchase.id}`, webhookUuid, Date.now()],
+        params: [
+          newId("txn"),
+          purchase.user_id,
+          purchase.seconds,
+          purchase.cluster_id ? "gpu_purchase" : `purchase:${purchase.id}`,
+          purchase.cluster_id ? `gpu:${purchase.cluster_id}:${purchase.id}` : webhookUuid,
+          Date.now(),
+        ],
       },
     );
   }

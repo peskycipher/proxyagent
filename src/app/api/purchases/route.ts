@@ -4,19 +4,27 @@ import { requireUser, unauthorized } from "@/lib/route-session";
 import { acceptedCoins, convertUsdToCoin, createCharge, getQrcode, payoutWalletFor } from "@/lib/gateway";
 import { createPurchase, attachCharge } from "@/lib/purchases";
 import { tierFor } from "@/lib/pricing";
+import { clusterById } from "@/lib/gpu/catalog";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
 import { randomBytes } from "node:crypto";
 
-const bodySchema = z.object({ hours: z.number().int(), coin: z.string().regex(/^[a-z0-9_]+$/) });
+const bodySchema = z.object({
+  hours: z.number().int(),
+  coin: z.string().regex(/^[a-z0-9_]+$/),
+  /** Per-GPU credit pack cluster (shared-pod purchase when absent). */
+  clusterId: z.string().regex(/^[a-z0-9]{3,32}$/).optional(),
+});
 
 export async function POST(req: Request) {
   const user = await requireUser();
   if (!user) return unauthorized();
-
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid request" }, { status: 400 });
-  const { hours, coin } = parsed.data;
+  const { hours, coin, clusterId } = parsed.data;
+  if (clusterId && !clusterById(clusterId)) {
+    return NextResponse.json({ error: "unknown cluster" }, { status: 400 });
+  }
 
   try {
     tierFor(hours); // throws on unknown tiers
@@ -33,7 +41,7 @@ export async function POST(req: Request) {
   // purchase, store it with the order, and embed it in the callback URL — the
   // webhook handler rejects callbacks whose nonce doesn't match what we stored.
   const nonce = randomBytes(16).toString("hex");
-  const purchase = await createPurchase(user.id, hours, coin, nonce);
+  const purchase = await createPurchase(user.id, hours, coin, nonce, clusterId);
 
   track("purchase.created", {
     "app.user.id": user.id,
@@ -41,6 +49,7 @@ export async function POST(req: Request) {
     "app.purchase.hours": hours,
     "app.purchase.coin": coin,
     "app.purchase.usd_cents": purchase.amount_usd_cents,
+    "app.purchase.cluster": clusterId ?? "shared",
   });
 
   // Unique callback URL (CryptAPI treats it as the charge id) carrying our

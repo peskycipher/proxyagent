@@ -66,11 +66,14 @@ export default function PurchaseCard({
   tiers,
   coins,
   onBalanceUpdate,
+  clusterId,
 }: {
   tiers: Tier[];
   coins: string[];
   /** Called with the fresh balance once a purchase settles (or polling ends). */
   onBalanceUpdate?: (seconds: number) => void;
+  /** Set for per-GPU packs: prices/credits bind to that cluster (billing decision). */
+  clusterId?: string;
 }) {
   const router = useRouter();
   const [selectedHours, setSelectedHours] = useState<number>(tiers[0]?.hours ?? 1);
@@ -162,7 +165,7 @@ export default function PurchaseCard({
     const res = await fetch("/api/purchases", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ hours: selectedHours, coin }),
+      body: JSON.stringify({ hours: selectedHours, coin, ...(clusterId ? { clusterId } : {}) }),
     });
     const body = await res.json();
     setBusy(false);

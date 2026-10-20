@@ -14,6 +14,9 @@ import {
   persistAssistantMessage,
 } from "@/lib/billed-stream";
 import { getDb, newId } from "@/lib/db";
+import { dedicatedTarget } from "@/lib/gpu/lifecycle";
+import { gpuControl } from "@/lib/gpu/control";
+import { gpuBalance } from "@/lib/gpu/store";
 import { historyBudgets, trimHistory } from "@/lib/chat-history";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
@@ -35,10 +38,15 @@ export async function POST(req: Request) {
   }
   const { chatId, message } = parsed.data;
 
+  // Dedicated rental wins: a running personal instance is the chat target
+  // and its gpu_balances are the gate (uptime is billed by the user-pod
+  // clock, so the stream itself debits nothing). No instance → shared pod.
+  const gpu = await dedicatedTarget(userId);
+
   // One stream at a time per account (chat_locks TTL row — no parallel
   // double-burn of credits, across instances and after crashes) plus a
   // paid-credit gate; shared with /llama-ui (lib/billed-stream.ts).
-  const gate = await billedStreamGate("chat", userId);
+  const gate = await billedStreamGate("chat", userId, gpu?.balanceSeconds);
   if (gate instanceof Response) return gate;
   const balance = gate.balance;
 
@@ -99,6 +107,10 @@ export async function POST(req: Request) {
     chatId: effectiveChatId,
     balance,
     debitRef: `chat:${effectiveChatId}`,
+    // Dedicated: meter only (stop-loss + transcript audit) — the rental
+    // clock already bills these seconds; heartbeat keeps the idle deadline.
+    noDebit: !!gpu,
+    onHeartbeat: gpu ? () => gpuControl.touch(userId) : undefined,
   });
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -122,7 +134,9 @@ export async function POST(req: Request) {
           send("done", {
             billedSeconds: billed,
             chatId: effectiveChatId,
-            balanceSeconds: await balanceSeconds(userId),
+            balanceSeconds: gpu
+              ? await gpuBalance(userId, gpu.clusterId)
+              : await balanceSeconds(userId),
           });
           track("chat.completed", {
             "app.user.id": userId,
@@ -141,17 +155,26 @@ export async function POST(req: Request) {
 
       try {
         // Register the stream with the pod controller (idle-stop lease) for
-        // the whole request, including warmup.
-        beginModelStream(userId);
+        // the whole request, including warmup. A dedicated rental has its own
+        // controller — and must not hold the shared pod warm for nobody.
+        if (!gpu) beginModelStream(userId);
+        else gpuControl.touch(userId); // rental idle deadline extends now
 
         // 1) Model warmup with live status events (pod start can take minutes).
-        await ensureModelUp(
-          (msg) => send("status", { status: msg }),
-          bs.aborter.signal,
-        );
+        //     A dedicated instance is already up — no warmup poll.
+        if (!gpu) {
+          await ensureModelUp(
+            (msg) => send("status", { status: msg }),
+            bs.aborter.signal,
+          );
+        }
 
         // 2) Stream from the active provider (OpenAI-compatible /v1/chat/completions).
-        const upstreamRes = await modelChat(history, bs.aborter.signal);
+        const upstreamRes = await modelChat(
+          history,
+          bs.aborter.signal,
+          gpu ? { base: gpu.base, apiKey: gpu.apiKey, model: gpu.model } : undefined,
+        );
         if (!upstreamRes.ok || !upstreamRes.body) {
           logger.error("model upstream error", {
             chatId: effectiveChatId,
@@ -180,7 +203,9 @@ export async function POST(req: Request) {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          touchModelActivity();
+          // Dedicated: the BilledStream heartbeat owns the idle-deadline
+          // touch — a DO call per chunk would hammer the actor.
+          if (!gpu) touchModelActivity();
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
           buffer = lines.pop() ?? "";

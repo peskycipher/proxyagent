@@ -168,6 +168,11 @@ const MIGRATIONS = [
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
   // Provider profile picture URL captured at link time (avatar fallback).
   "ALTER TABLE linked_accounts ADD COLUMN provider_picture TEXT",
+  // Per-GPU credit packs: purchases carry the cluster they price against,
+  // seconds land in gpu_balances instead of the shared users.balance_seconds.
+  "ALTER TABLE purchases ADD COLUMN cluster_id TEXT",
+  "CREATE TABLE IF NOT EXISTS gpu_balances (\n  user_id TEXT NOT NULL REFERENCES users(id),\n  cluster_id TEXT NOT NULL,\n  balance_seconds INTEGER NOT NULL DEFAULT 0 CHECK (balance_seconds >= 0),\n  PRIMARY KEY (user_id, cluster_id)\n)",
+  "CREATE TABLE IF NOT EXISTS user_pods (\n  user_id TEXT PRIMARY KEY REFERENCES users(id),\n  cluster_id TEXT NOT NULL,\n  instance_id INTEGER,\n  state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off','starting','running')),\n  endpoint TEXT,\n  api_key TEXT,\n  billed_upto INTEGER,\n  last_activity_at INTEGER,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n)",
 ];
 
 function applyD1Migrations(d1: D1Like): Promise<unknown> {
@@ -281,7 +286,30 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_linked_provider_account ON linked_accounts(provider, provider_account_id);
-`;
+
+-- Per-GPU credit packs: prepaid instance-time balances per user+cluster.
+CREATE TABLE IF NOT EXISTS gpu_balances (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  cluster_id TEXT NOT NULL,
+  balance_seconds INTEGER NOT NULL DEFAULT 0 CHECK (balance_seconds >= 0),
+  PRIMARY KEY (user_id, cluster_id)
+);
+
+-- The user's dedicated vast.ai instance, 0..1 at a time. Uptime billing
+-- advances billed_upto; the UserPodController alarm loop debits gpu_balances
+-- and destroys the instance on idle or zero balance (state back to 'off').
+CREATE TABLE IF NOT EXISTS user_pods (
+  user_id TEXT PRIMARY KEY REFERENCES users(id),
+  cluster_id TEXT NOT NULL,
+  instance_id INTEGER,
+  state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off','starting','running')),
+  endpoint TEXT,
+  api_key TEXT,
+  billed_upto INTEGER,
+  last_activity_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);`;
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;

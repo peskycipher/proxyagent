@@ -80,6 +80,8 @@ export async function persistAssistantMessage(
 export async function billedStreamGate(
   source: BilledSource,
   userId: string,
+  /** Dedicated-instance owners gate on their gpu_balances instead. */
+  dedicatedBalance?: number,
 ): Promise<Response | { balance: number }> {
   if (!(await acquireChatLock(userId))) {
     track(`${source}.rejected`, {
@@ -91,7 +93,7 @@ export async function billedStreamGate(
       { status: 429 },
     );
   }
-  const balance = await balanceSeconds(userId);
+  const balance = dedicatedBalance ?? (await balanceSeconds(userId));
   if (balance < 1) {
     track(`${source}.rejected`, {
       "app.user.id": userId,
@@ -113,6 +115,14 @@ export interface BilledStreamOpts {
   balance: number;
   /** Ledger reference, e.g. "chat:<id>" or "llamaproxy:<id>". */
   debitRef: string;
+  /**
+   * Dedicated-instance streams: uptime is billed by the UserPodController
+   * clock, so teardown meters the stream (stop-loss, transcript audit) but
+   * must not debit anything — otherwise the same seconds are paid twice.
+   */
+  noDebit?: boolean;
+  /** Extra per-heartbeat side effect (dedicated idle-deadline touch). */
+  onHeartbeat?: () => void;
 }
 
 /**
@@ -157,6 +167,7 @@ export class BilledStream {
           }),
         );
       renewModelStream(p.userId);
+      p.onHeartbeat?.();
     }, CHAT_LOCK_RENEW_INTERVAL_MS);
   }
 
@@ -183,7 +194,8 @@ export class BilledStream {
     let billed = 0;
     try {
       billed = this.meter?.stop() ?? 0;
-      if (billed > 0) await debit(this.p.userId, billed, this.p.debitRef);
+      if (billed > 0 && !this.p.noDebit)
+        await debit(this.p.userId, billed, this.p.debitRef);
       // Unfreeze the page-open clock at now() — stream time was billed by the
       // stream meter above, so no window is charged twice.
       await resumeStream(this.p.userId, Date.now());

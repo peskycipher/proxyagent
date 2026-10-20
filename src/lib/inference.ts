@@ -82,19 +82,26 @@ export function warmModelOnChatLanding(): void {
   }
 }
 
-/** Streams an OpenAI-compatible chat completion from the active provider. */
+/** Streams an OpenAI-compatible chat completion from the active provider.
+ * `target` overrides the shared endpoint with the user's dedicated instance
+ * (learned vast ip:port + per-instance API key + served alias). */
 export async function modelChat(
   messages: Array<{ role: string; content: string }>,
   signal: AbortSignal,
+  target?: { base: string; apiKey: string; model: string },
 ): Promise<Response> {
   // llama.cpp ≥0.5.0-dev rejects requests without an explicit model name
   // ("model name is missing from the request"). The value must match the
   // instance's llama-server --alias (LLAMA_MODEL_ID), else "model not found".
-  const model = process.env.LLAMA_MODEL_ID;
+  const model = target?.model ?? process.env.LLAMA_MODEL_ID;
   const body = JSON.stringify(model ? { stream: true, model, messages } : { stream: true, messages });
-  return fetch(`${await llamaBase()}/v1/chat/completions`, {
+  const base = target ? target.base : await llamaBase();
+  const headers = target
+    ? { "content-type": "application/json", Authorization: `Bearer ${target.apiKey}` }
+    : llamaHeaders();
+  return fetch(`${base}/v1/chat/completions`, {
     method: "POST",
-    headers: llamaHeaders(),
+    headers,
     body,
     signal,
   });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { iconFor } from "@/lib/coin-icons";
 import { iconUrl } from "@/lib/icon-url";
@@ -21,18 +22,26 @@ interface ActivePurchase {
   coinAmount?: number | null;
 }
 
-/** Display currencies for prices (CryptAPI-supported fiat, docs/convert.md). */
+/** Display currencies for prices (CryptAPI-supported fiat, docs/convert.md).
+ *  `flag` is the ISO 3166-1 alpha-2 country whose flag represents the currency
+ *  (EUR → EU). */
 const CURRENCIES = [
-  { code: "USD", symbol: "$" },
-  { code: "EUR", symbol: "€" },
-  { code: "GBP", symbol: "£" },
-  { code: "CAD", symbol: "C$" },
-  { code: "JPY", symbol: "¥" },
-  { code: "AUD", symbol: "A$" },
-  { code: "CHF", symbol: "CHF " },
-  { code: "CNY", symbol: "CN¥" },
-  { code: "INR", symbol: "₹" },
+  { code: "USD", symbol: "$", flag: "us" },
+  { code: "EUR", symbol: "€", flag: "eu" },
+  { code: "GBP", symbol: "£", flag: "gb" },
+  { code: "CAD", symbol: "C$", flag: "ca" },
+  { code: "JPY", symbol: "¥", flag: "jp" },
+  { code: "AUD", symbol: "A$", flag: "au" },
+  { code: "CHF", symbol: "CHF ", flag: "ch" },
+  { code: "CNY", symbol: "CN¥", flag: "cn" },
+  { code: "INR", symbol: "₹", flag: "in" },
 ] as const;
+
+/** Flag SVG for a currency (flagcdn, 40px wide — crisp at the 20px render size). */
+function flagSrc(code: string): string {
+  const flag = CURRENCIES.find((c) => c.code === code)?.flag ?? "xx";
+  return `https://flagcdn.com/w40/${flag}.png`;
+}
 
 export function fmt(seconds: number): string {
   const h = Math.floor(seconds / 3600);
@@ -67,6 +76,8 @@ export default function PurchaseCard({
   coins,
   onBalanceUpdate,
   clusterId,
+  /** When set, the currency select renders into this element instead of inline. */
+  currencySlot,
 }: {
   tiers: Tier[];
   coins: string[];
@@ -74,6 +85,8 @@ export default function PurchaseCard({
   onBalanceUpdate?: (seconds: number) => void;
   /** Set for per-GPU packs: prices/credits bind to that cluster (billing decision). */
   clusterId?: string;
+  /** Host element for the currency select (e.g. the card heading's top-right). */
+  currencySlot?: HTMLElement | null;
 }) {
   const router = useRouter();
   const [selectedHours, setSelectedHours] = useState<number>(tiers[0]?.hours ?? 1);
@@ -86,8 +99,70 @@ export default function PurchaseCard({
   const [settle, setSettle] = useState<"underpaid" | "expired" | null>(null);
   /** Display currency for prices; rate = how many CUR one USD buys. */
   const [currency, setCurrency] = useState<string>("USD");
+  const [currencyOpen, setCurrencyOpen] = useState(false);
   const [rate, setRate] = useState<number | null>(1);
   const ratesRef = useRef<Record<string, number | null>>({});
+
+  /** The display-currency picker. A native <select> cannot render a flag
+   *  inside an <option>, so this is a small listbox; same keyboard contract
+   *  (Escape/arrows/Enter). Portaled into currencySlot when provided. */
+  const currencySelect = (
+    <div style={{ position: "relative", width: "auto" }}>
+      <button
+        type="button"
+        id="currency-select"
+        className="input"
+        aria-label="Display currency for prices"
+        aria-haspopup="listbox"
+        aria-expanded={currencyOpen}
+        onClick={() => setCurrencyOpen((o) => !o)}
+        onKeyDown={(e) => {
+          const i = CURRENCIES.findIndex((c) => c.code === currency);
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const next = CURRENCIES[(i + (e.key === "ArrowDown" ? 1 : -1) + CURRENCIES.length) % CURRENCIES.length];
+            setCurrency(next.code);
+            setCurrencyOpen(true);
+          } else if (e.key === "Escape" || e.key === "Enter") setCurrencyOpen(false);
+        }}
+        style={{ width: "auto", display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={flagSrc(currency)} alt="" width={20} height={15} style={{ borderRadius: 2 }} />
+        {currency}
+      </button>
+      {currencyOpen && (
+        <div
+          role="listbox"
+          aria-label="Display currency for prices"
+          style={{
+            position: "absolute", right: 0, top: "calc(100% + 4px)", zIndex: 20,
+            background: "var(--panel, var(--bg))", border: "1px solid var(--border)",
+            borderRadius: 8, padding: 4, minWidth: "100%",
+          }}
+        >
+          {CURRENCIES.map((c) => (
+            <button
+              key={c.code}
+              type="button"
+              role="option"
+              aria-selected={c.code === currency}
+              onClick={() => {
+                setCurrency(c.code);
+                setCurrencyOpen(false);
+              }}
+              className={`tier-btn${c.code === currency ? " selected" : ""}`}
+              style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, border: "none", background: "transparent" }}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={flagSrc(c.code)} alt="" width={20} height={15} style={{ borderRadius: 2 }} />
+              {c.code}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   const settleMessage: Record<"underpaid" | "expired", string> = {
     underpaid: "Payment received was below the purchase price, so no credits were added. A new payment address is needed to try again.",
@@ -186,24 +261,6 @@ export default function PurchaseCard({
 
   return (
     <div>
-      {/* Card heading: title left, display-currency select pinned top-right. */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12 }}>
-        <h2 style={{ margin: 0 }}>Buy time credits</h2>
-        {CURRENCIES.length > 0 && (
-          <select
-            id="currency-select"
-            className="input"
-            value={currency}
-            onChange={(e) => setCurrency(e.target.value)}
-            aria-label="Display currency for prices"
-            style={{ width: "auto" }}
-          >
-            {CURRENCIES.map((c) => (
-              <option key={c.code} value={c.code}>{c.code}</option>
-            ))}
-          </select>
-        )}
-      </div>
       <div className="tier-grid">
         {tiers.map((t) => {
           const selected = selectedHours === t.hours;
@@ -223,6 +280,15 @@ export default function PurchaseCard({
           );
         })}
       </div>
+      {CURRENCIES.length > 0 &&
+        (currencySlot ? (
+          createPortal(currencySelect, currencySlot)
+        ) : (
+          <div className="tier-field">
+            <div className="muted field-label">Currency</div>
+            {currencySelect}
+          </div>
+        ))}
       {coins.length > 0 && (
         <div className="tier-field">
           <div className="muted field-label">Pay with</div>

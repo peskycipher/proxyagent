@@ -10,7 +10,28 @@
 import { Fragment, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { OfferedModel } from "@/lib/offered-models";
-import type { AnalysisResult, GpuRecommendation } from "@/lib/gpu/analyze";
+import type { AnalysisResult } from "@/lib/gpu/analyze";
+
+/** The analyzed settings, as label/value pairs for the read-only fields. */
+function analyzedFields(r: AnalysisResult): { label: string; value: string }[] {
+  const a = r.analysis;
+  const s = a.sampler;
+  const show = (v: number | null) => (v === null ? "—" : String(v));
+  return [
+    { label: "Weights", value: a.weightsGb ? `${a.weightsGb.toFixed(1)} GB` : "—" },
+    { label: "Mode", value: a.mode ?? "—" },
+    { label: "Thinking levels", value: a.thinkingLevels.join(", ") || "—" },
+    { label: "Context", value: `${(a.contextTokens / 1024).toFixed(0)}K` },
+    { label: "Max output", value: `${(a.maxOutputTokens / 1024).toFixed(0)}K` },
+    { label: "Temperature", value: show(s.temperature) },
+    { label: "Top K", value: show(s.topK) },
+    { label: "Top P", value: show(s.topP) },
+    { label: "Min P", value: show(s.minP) },
+    { label: "Presence penalty", value: show(s.presencePenalty) },
+    { label: "Repetition penalty", value: show(s.repetitionPenalty) },
+    { label: "Tools temp", value: show(s.toolsTemp) },
+  ];
+}
 
 interface Choice { id: string; name?: string; label?: string }
 
@@ -29,15 +50,14 @@ export default function AdminClient({
   const [busy, setBusy] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState("");
-  /** GPU recommendation the user confirmed from the analysis table. */
-  const [picked, setPicked] = useState<GpuRecommendation | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
+  /** The quant chosen from the repo's published options. */
+  const [quant, setQuant] = useState("");
 
   async function analyze() {
     setAnalyzing(true);
     setError("");
     setAnalysis(null);
-    setPicked(null);
     const res = await fetch("/api/admin/analyze", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -49,7 +69,10 @@ export default function AdminClient({
       setError(data.error ?? "could not analyze the repo");
       return;
     }
-    setAnalysis(data as AnalysisResult);
+    const result = data as AnalysisResult;
+    setAnalysis(result);
+    setQuant(result.analysis.quant ?? result.analysis.quants[0] ?? "");
+    if (result.analysis.name) setName(result.analysis.name);
   }
 
   async function add() {
@@ -58,13 +81,7 @@ export default function AdminClient({
     const res = await fetch("/api/admin/models", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        name,
-        hfRepo,
-        recommendation: picked
-          ? { gpuName: picked.gpuName, quantity: picked.quantity, tokS: picked.tokS, costHrUsd: picked.costHrUsd }
-          : undefined,
-      }),
+      body: JSON.stringify({ name, hfRepo }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -74,7 +91,6 @@ export default function AdminClient({
     }
     setName("");
     setHfRepo("");
-    setPicked(null);
     setAnalysis(null);
     router.refresh();
   }
@@ -223,47 +239,26 @@ export default function AdminClient({
         </button>
 
         {analysis && (
-          <div style={{ marginTop: 16 }}>
-            <div className="muted" style={{ marginBottom: 8 }}>
-              {analysis.analysis.quant ?? "quant unknown"}
-              {analysis.analysis.weightsGb ? ` · ${analysis.analysis.weightsGb.toFixed(1)} GB` : ""}
-              {" · "}{analysis.analysis.mode ?? "mode unknown"}
-              {" · context "}{(analysis.analysis.contextTokens / 1024).toFixed(0)}K
-              {" · output "}{(analysis.analysis.maxOutputTokens / 1024).toFixed(0)}K
-              {analysis.analysis.sampler.temperature !== null ? ` · temp ${analysis.analysis.sampler.temperature}` : ""}
-              {analysis.analysis.sampler.topK !== null ? ` · topK ${analysis.analysis.sampler.topK}` : ""}
-              {analysis.analysis.sampler.topP !== null ? ` · topP ${analysis.analysis.sampler.topP}` : ""}
-              {analysis.analysis.sampler.minP !== null ? ` · minP ${analysis.analysis.sampler.minP}` : ""}
+          <div style={{ marginTop: 16, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <div className="tier-field" style={{ marginTop: 0 }}>
+              <div className="muted field-label">Quant</div>
+              <select
+                className="input"
+                value={quant}
+                onChange={(e) => setQuant(e.target.value)}
+                aria-label="Quant"
+              >
+                {analysis.analysis.quants.map((q) => (
+                  <option key={q} value={q}>{q}</option>
+                ))}
+              </select>
             </div>
-            <table className="purchases" style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead>
-                <tr className="muted" style={{ textAlign: "left" }}>
-                  <th style={{ padding: "6px 8px" }}>GPU</th>
-                  <th>Memory</th><th>Qty</th><th>CPU</th><th>RAM</th>
-                  <th>$/h</th><th>tok/s</th><th>Recommendation</th>
-                </tr>
-              </thead>
-              <tbody>
-                {analysis.recommendations.map((r) => {
-                  const key = `${r.gpuName}x${r.quantity}`;
-                  const selected = picked?.gpuName === r.gpuName && picked?.quantity === r.quantity;
-                  return (
-                    <tr key={key} onClick={() => setPicked(r)} aria-selected={selected}
-                      style={{ cursor: "pointer", background: selected ? "var(--border)" : undefined }}>
-                      <td style={{ padding: "6px 8px" }}>{r.gpuName}</td>
-                      <td>{r.gpuMemoryGb} GB</td>
-                      <td>{r.quantity}</td>
-                      <td>{r.cpuCores}</td>
-                      <td>{r.systemRamGb} GB</td>
-                      <td>${r.costHrUsd.toFixed(2)}</td>
-                      <td>{r.tokS}</td>
-                      <td className="muted">{r.recommendation}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <div className="muted" style={{ marginTop: 6 }}>Select a row to confirm the GPU, then add the model.</div>
+            {analyzedFields(analysis).map((f) => (
+              <div key={f.label} className="tier-field" style={{ marginTop: 0 }}>
+                <div className="muted field-label">{f.label}</div>
+                <input className="input" value={f.value} readOnly aria-readonly="true" aria-label={f.label} />
+              </div>
+            ))}
           </div>
         )}
 
@@ -272,7 +267,7 @@ export default function AdminClient({
           type="button"
           className="btn btn-primary"
           style={{ marginTop: 16 }}
-          disabled={busy || !name.trim() || !hfRepo.trim() || !picked}
+          disabled={busy || !name.trim() || !hfRepo.trim()}
           onClick={() => void add()}
         >
           {busy ? "Adding…" : "Add model"}

@@ -35,8 +35,12 @@ export interface SamplerSettings {
 
 export interface ModelAnalysis {
   repo: string;
+  /** Display name from the README's title, cleaned of quant and GGUF noise. */
+  name: string | null;
   /** Quant the card recommends, e.g. "IQ3_S". */
   quant: string | null;
+  /** Every quant the repo publishes, recommended one first. */
+  quants: string[];
   /** Weights of the recommended quant, GB. */
   weightsGb: number | null;
   /** "reasoning" | "instruct" | "both" — which modes the card documents. */
@@ -127,7 +131,9 @@ export function analyzeReadme(repo: string, readme: string, weightsGb: number | 
 
   return {
     repo,
+    name: extractName(readme),
     quant,
+    quants: quant ? [quant] : [],
     weightsGb,
     mode,
     thinkingLevels,
@@ -153,6 +159,28 @@ function extractSampler(readme: string): SamplerSettings {
     repetitionPenalty: num(/rep(?:etition)?[_\s]?pen(?:alty)?\s*[:=]?\s*(\d+(?:\.\d+)?)/i),
     toolsTemp: num(/tools?\s*:\s*temp(?:erature)?\s*(\d*\.?\d+)/i),
   };
+}
+
+/**
+ * The name the portal select should show: the README's first heading, with
+ * the quant, GGUF marker and repo-style hyphens stripped. Falls back to the
+ * YAML `name:` when the card has no heading.
+ */
+function extractName(readme: string): string | null {
+  // The first heading of either kind. Many cards title themselves with an
+  // <h2> before any markdown heading, so markdown-only would grab a section.
+  const first = [readme.search(/^#\s+/m), readme.search(/<h[1-3][^>]*>/i)].filter((n) => n >= 0);
+  const at = first.length ? Math.min(...first) : -1;
+  const heading = at < 0 ? undefined : readme.slice(at).match(/^(?:#\s+|<h[1-3][^>]*>)([^<\n]+)/)?.[1];
+  const yaml = readme.match(/^name:\s*(.+)$/m)?.[1];
+  const raw = (heading ?? yaml ?? "").trim();
+  if (!raw) return null;
+  return raw
+    .replace(/\bGGUF\b/gi, "")
+    .replace(/\b(?:IQ|Q)\d_[A-Z0-9_]+\b/g, "")
+    .replace(/[-_]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim() || null;
 }
 
 /** The quant the card names as the one it uses, e.g. "using GSQ-RCO IQ3_S". */
@@ -279,6 +307,17 @@ export function weightFiles(siblings: HfSibling[], quant: string | null): string
   return (match.length ? match : gguf).map((s) => s.rfilename);
 }
 
+/** Distinct quants a repo publishes, read from its GGUF filenames. */
+export function quantOptions(siblings: HfSibling[]): string[] {
+  const found = new Set<string>();
+  for (const s of siblings) {
+    if (!s.rfilename.endsWith(".gguf") || s.rfilename.startsWith("mmproj")) continue;
+    const m = s.rfilename.match(/((?:IQ|Q)\d_[A-Z0-9_]+)/);
+    if (m) found.add(m[1].replace(/-\d{5}-of-\d{5}$/, ""));
+  }
+  return [...found];
+}
+
 /**
  * Analyze a Hugging Face repo: README settings + GPU recommendations.
  * Throws a plain Error when the repo or its README can't be read.
@@ -294,6 +333,12 @@ export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
   const siblings = apiRes.ok ? ((await apiRes.json()) as { siblings?: HfSibling[] }).siblings ?? [] : [];
 
   const analysis = analyzeReadme(repo, readme, null);
+  const available = quantOptions(siblings);
+  // The card's recommended quant leads; the rest follow so the select can
+  // default to it while still offering every published option.
+  analysis.quants = analysis.quant
+    ? [analysis.quant, ...available.filter((q) => q !== analysis.quant)]
+    : available;
   const weights = await weightsGb(repo, weightFiles(siblings, analysis.quant));
   analysis.weightsGb = weights;
 

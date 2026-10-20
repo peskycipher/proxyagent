@@ -98,7 +98,6 @@ export default function PortalClient({
       </div>
 
       <div className="panel" style={{ padding: 20, marginBottom: 20 }}>
-        <h2 style={{ margin: 0, marginBottom: 12 }}>Buy time credits</h2>
         {models && models.length > 0 && (
           <div className="tier-field">
             <div className="muted field-label">Model to run</div>

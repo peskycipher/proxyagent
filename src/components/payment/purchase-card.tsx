@@ -186,6 +186,24 @@ export default function PurchaseCard({
 
   return (
     <div>
+      {/* Card heading: title left, display-currency select pinned top-right. */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12 }}>
+        <h2 style={{ margin: 0 }}>Buy time credits</h2>
+        {CURRENCIES.length > 0 && (
+          <select
+            id="currency-select"
+            className="input"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+            aria-label="Display currency for prices"
+            style={{ width: "auto" }}
+          >
+            {CURRENCIES.map((c) => (
+              <option key={c.code} value={c.code}>{c.code}</option>
+            ))}
+          </select>
+        )}
+      </div>
       <div className="tier-grid">
         {tiers.map((t) => {
           const selected = selectedHours === t.hours;
@@ -205,22 +223,6 @@ export default function PurchaseCard({
           );
         })}
       </div>
-      {CURRENCIES.length > 0 && (
-        <div className="tier-field">
-          <div className="muted field-label">Currency</div>
-          <select
-            id="currency-select"
-            className="input"
-            value={currency}
-            onChange={(e) => setCurrency(e.target.value)}
-            aria-label="Display currency for prices"
-          >
-            {CURRENCIES.map((c) => (
-              <option key={c.code} value={c.code}>{c.code}</option>
-            ))}
-          </select>
-        </div>
-      )}
       {coins.length > 0 && (
         <div className="tier-field">
           <div className="muted field-label">Pay with</div>

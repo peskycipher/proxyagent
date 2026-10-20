@@ -36,8 +36,7 @@ export default function BuyCreditsModal({
     >
       <div className="modal modal-wide" role="dialog" aria-modal="true" aria-label="Buy time credits">
         <div className="modal-card-head">
-          <div className="modal-title">Buy time credits</div>
-          <button type="button" className="modal-x" aria-label="Close" onClick={onClose}>
+          <button type="button" className="modal-x" aria-label="Close" onClick={onClose} style={{ marginLeft: "auto" }}>
             ✕
           </button>
         </div>

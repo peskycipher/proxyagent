@@ -17,18 +17,19 @@ describe("gpu catalog pricing", () => {
     for (const m of MODELS) for (const c of m.clusters) expect(ids.has(c)).toBe(true);
   });
 
-  it("sells at the vast instance rate (SELL_MARKUP=1 today)", () => {
-    expect(rateUsdCents("rtx4090x8")).toBe(320); // ~$3.20/h in the vast.sh table
-    expect(rateUsdCents("rtx3090x4")).toBe(120);
+  it("sells at the vast instance rate plus the platform margin (SELL_MARKUP)", () => {
+    // ~$3.20/h in the vast.sh table + 20% = $3.84/h
+    expect(rateUsdCents("rtx4090x8")).toBe(384);
+    expect(rateUsdCents("rtx3090x4")).toBe(144);
   });
 
   it("pack price = rate × hours, same tier discounts as the shared pods", () => {
-    // 12h @ $3.20/h, no discount: $38.40
-    expect(packUsdCents("rtx4090x8", 12)).toBe(3840);
-    // 24h @ $3.20/h, -5%: $72.96
-    expect(packUsdCents("rtx4090x8", 24)).toBe(7296);
-    // 120h @ $1.20/h, -15%: $122.40
-    expect(packUsdCents("rtx3090x4", 120)).toBe(12240);
+    // 12h @ $3.84/h, no discount: $46.08
+    expect(packUsdCents("rtx4090x8", 12)).toBe(4608);
+    // 24h @ $3.84/h, -5%: $87.552 → $87.55
+    expect(packUsdCents("rtx4090x8", 24)).toBe(8755);
+    // 120h @ $1.44/h, -15%: $146.88
+    expect(packUsdCents("rtx3090x4", 120)).toBe(14688);
   });
 
   it("rejects unknown clusters and block sizes", () => {

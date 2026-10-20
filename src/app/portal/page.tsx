@@ -6,31 +6,34 @@ import { acceptedCoins } from "@/lib/gateway";
 import { TIERS, priceUsdCents } from "@/lib/pricing";
 import { CLUSTERS, MODELS, packUsdCents } from "@/lib/gpu/catalog";
 import { listPurchases } from "@/lib/purchases";
-import type { ModelOption } from "@/components/payment/purchase-card";
-import PortalClient from "./portal-client";
+import PortalClient, { type PortalModel } from "./portal-client";
 
 export const dynamic = "force-dynamic";
 
 /**
- * "Model to run" options for the purchase card. The shared pod stays the
- * default (classic pricing, first option); each dedicated catalog model
- * resolves to vast.sh's recommendation for it — the "optimal" cluster row,
- * priced at that GPU's instance rate (the per-GPU pack billing decision).
- * A different cluster for the same model is pickable in Chat → My GPU.
+ * Models from the vast.sh script (the GPU catalog) for the portal's "Model to
+ * run" select. Each carries the clusters able to run it — vast.sh's computed
+ * recommendation table — with pack prices at the GPU instance rate + the
+ * platform margin (packUsdCents). Picking a cluster client-side swaps the
+ * time blocks; the purchase is tagged with that cluster_id.
  */
-function modelOptions(): ModelOption[] {
-  const dedicated = MODELS.filter((m) => m.clusters.length > 0).map((m) => {
-    const options = CLUSTERS.filter((c) => m.clusters.includes(c.id));
-    const rec = options.find((c) => c.note.startsWith("optimal")) ?? options[0];
-    return {
-      id: m.id,
-      name: m.name,
-      clusterId: rec.id,
-      clusterLabel: `${rec.gpuName} × ${rec.numGpus}`,
-      tiers: TIERS.map((t) => ({ hours: t.hours, discount: t.discount, cents: packUsdCents(rec.id, t.hours) })),
-    };
-  });
-  return [{ id: "shared", name: "Shared pod (classic pricing)" }, ...dedicated];
+function portalModels(): PortalModel[] {
+  return MODELS.filter((m) => m.clusters.length > 0).map((m) => ({
+    id: m.id,
+    name: m.name,
+    clusters: CLUSTERS.filter((c) => m.clusters.includes(c.id)).map((c) => ({
+      id: c.id,
+      gpuName: c.gpuName,
+      numGpus: c.numGpus,
+      gpuRamGb: c.gpuRamGb,
+      vcpu: c.vcpu,
+      hostRamGb: c.hostRamGb,
+      estTokS: c.estTokS,
+      note: c.note,
+      rateHrUsd: packUsdCents(c.id, 1) / 100,
+      tiers: TIERS.map((t) => ({ hours: t.hours, discount: t.discount, cents: packUsdCents(c.id, t.hours) })),
+    })),
+  }));
 }
 
 export default async function Portal() {
@@ -45,7 +48,7 @@ export default async function Portal() {
       balanceSeconds={await balanceSeconds(user.id)}
       tiers={TIERS.map((t) => ({ hours: t.hours, discount: t.discount, cents: priceUsdCents(t.hours) }))}
       coins={acceptedCoins()}
-      models={modelOptions()}
+      models={portalModels()}
       purchases={purchases.map((p) => ({
         id: p.id,
         coin: p.coin,

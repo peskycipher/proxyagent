@@ -6,7 +6,7 @@
  * (256K KV)" table for the model it deploys (IQ3_S weights ~84 GB, 256K KV
  * adds ~20-40 GB). costHrUsd is vast.ai's typical rent estimate; per the
  * billing decision, per-GPU credit packs are SOLD at that instance rate
- * (SELL_MARKUP=1 today — one constant to add platform margin later).
+ * (SELL_MARKUP — the portal and the My-GPU modal both price through rateUsdCents).
  *
  * Pure module (no env, no fetch) so pricing and offer selection are unit-
  * testable; live offer search + rental live in ./provision.ts.
@@ -37,8 +37,8 @@ export interface GpuModel {
   clusters: string[];
 }
 
-/** Pack sale markup over vast's instance rate. 1 = users pay exactly the GPU rate. */
-export const SELL_MARKUP = 1;
+/** Pack sale markup over vast's instance rate: 1.2 = +20% platform margin. */
+export const SELL_MARKUP = 1.2;
 
 /** Instance disk: 84 GB weights + shards + headroom (vast.sh --disk 200). */
 export const DISK_GB = 200;

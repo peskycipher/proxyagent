@@ -13,24 +13,41 @@ import type { OfferedModel } from "@/lib/offered-models";
 import type { AnalysisResult } from "@/lib/gpu/analyze";
 
 /** The analyzed settings, as label/value pairs for the read-only fields. */
-function analyzedFields(r: AnalysisResult): { label: string; value: string }[] {
+const FIELD_LABELS: Record<string, string> = {
+  weights: "Weights",
+  thinkingLevels: "Thinking levels",
+  context: "Context",
+  reasoningOutput: "Reasoning output",
+  responseOutput: "Response output",
+  temperature: "Temperature",
+  topK: "Top K",
+  topP: "Top P",
+  minP: "Min P",
+  presencePenalty: "Presence penalty",
+  repetitionPenalty: "Repetition penalty",
+  toolsTemp: "Tools temp",
+};
+
+/** The analyzed settings as editable text, seeded from the README. */
+function analyzedFields(r: AnalysisResult, quant: string): Record<string, string> {
   const a = r.analysis;
   const s = a.sampler;
-  const show = (v: number | null) => (v === null ? "—" : String(v));
-  return [
-    { label: "Weights", value: a.weightsGb ? `${a.weightsGb.toFixed(1)} GB` : "—" },
-    { label: "Mode", value: a.mode ?? "—" },
-    { label: "Thinking levels", value: a.thinkingLevels.join(", ") || "—" },
-    { label: "Context", value: `${(a.contextTokens / 1024).toFixed(0)}K` },
-    { label: "Max output", value: `${(a.maxOutputTokens / 1024).toFixed(0)}K` },
-    { label: "Temperature", value: show(s.temperature) },
-    { label: "Top K", value: show(s.topK) },
-    { label: "Top P", value: show(s.topP) },
-    { label: "Min P", value: show(s.minP) },
-    { label: "Presence penalty", value: show(s.presencePenalty) },
-    { label: "Repetition penalty", value: show(s.repetitionPenalty) },
-    { label: "Tools temp", value: show(s.toolsTemp) },
-  ];
+  const show = (v: number | null) => (v === null ? "" : String(v));
+  const weights = a.weightsByQuant?.[quant];
+  return {
+    weights: weights ? `${weights.toFixed(1)} GB` : "",
+    thinkingLevels: a.thinkingLevels.join(", "),
+    context: a.contextTokens ? `${(a.contextTokens / 1024).toFixed(0)}K` : "",
+    reasoningOutput: a.reasoningTokens ? `${(a.reasoningTokens / 1024).toFixed(0)}K` : "",
+    responseOutput: a.responseTokens ? `${(a.responseTokens / 1024).toFixed(0)}K` : "",
+    temperature: show(s.temperature),
+    topK: show(s.topK),
+    topP: show(s.topP),
+    minP: show(s.minP),
+    presencePenalty: show(s.presencePenalty),
+    repetitionPenalty: show(s.repetitionPenalty),
+    toolsTemp: show(s.toolsTemp),
+  };
 }
 
 interface Choice { id: string; name?: string; label?: string }
@@ -53,6 +70,10 @@ export default function AdminClient({
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   /** The quant chosen from the repo's published options. */
   const [quant, setQuant] = useState("");
+  /** Reasoning, instruct, or both — defaults to what the README documents. */
+  const [mode, setMode] = useState("");
+  /** Analyzed settings, editable. Reseeded on each analysis and quant change. */
+  const [fields, setFields] = useState<Record<string, string>>({});
 
   async function analyze() {
     setAnalyzing(true);
@@ -71,7 +92,10 @@ export default function AdminClient({
     }
     const result = data as AnalysisResult;
     setAnalysis(result);
-    setQuant(result.analysis.quant ?? result.analysis.quants[0] ?? "");
+    const q = result.analysis.quant ?? result.analysis.quants[0] ?? "";
+    setQuant(q);
+    setMode(result.analysis.mode ?? "both");
+    setFields(analyzedFields(result, q));
     if (result.analysis.name) setName(result.analysis.name);
   }
 
@@ -81,7 +105,7 @@ export default function AdminClient({
     const res = await fetch("/api/admin/models", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, hfRepo }),
+      body: JSON.stringify({ name, hfRepo, config: configFromFields() }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -136,6 +160,27 @@ export default function AdminClient({
   }
 
   const clusterLabel = (id: string) => clusters.find((c) => c.id === id)?.label ?? id;
+
+  /** The displayed fields as a run config: numbers parsed where they are. */
+  function configFromFields(): Record<string, string | number | undefined> {
+    const num = (v: string | undefined) => (v && v.trim() !== "" ? Number(v) : undefined);
+    const numK = (v: string | undefined) => (v && v.trim() !== "" ? Number(v.replace(/K$/i, "")) * 1024 : undefined);
+    return {
+      quant: quant || undefined,
+      mode: mode || undefined,
+      weightsGb: num(fields.weights?.replace(/ GB$/i, "")),
+      contextTokens: numK(fields.context),
+      reasoningTokens: numK(fields.reasoningOutput),
+      responseTokens: numK(fields.responseOutput),
+      temperature: num(fields.temperature),
+      topK: num(fields.topK),
+      topP: num(fields.topP),
+      minP: num(fields.minP),
+      presencePenalty: num(fields.presencePenalty),
+      repetitionPenalty: num(fields.repetitionPenalty),
+      toolsTemp: num(fields.toolsTemp),
+    };
+  }
 
   return (
     <main style={{ maxWidth: 860, margin: "0 auto", padding: "40px 20px" }}>
@@ -245,7 +290,11 @@ export default function AdminClient({
               <select
                 className="input"
                 value={quant}
-                onChange={(e) => setQuant(e.target.value)}
+                onChange={(e) => {
+                  setQuant(e.target.value);
+                  // Only weights follow the quant; the user's other edits stand.
+                  setFields((cur) => ({ ...cur, weights: analyzedFields(analysis, e.target.value).weights }));
+                }}
                 aria-label="Quant"
               >
                 {analysis.analysis.quants.map((q) => (
@@ -253,10 +302,23 @@ export default function AdminClient({
                 ))}
               </select>
             </div>
-            {analyzedFields(analysis).map((f) => (
-              <div key={f.label} className="tier-field" style={{ marginTop: 0 }}>
-                <div className="muted field-label">{f.label}</div>
-                <input className="input" value={f.value} readOnly aria-readonly="true" aria-label={f.label} />
+            <div className="tier-field" style={{ marginTop: 0 }}>
+              <div className="muted field-label">Mode</div>
+              <select className="input" value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Mode">
+                <option value="reasoning">Reasoning</option>
+                <option value="instruct">Instruct</option>
+                <option value="both">Reasoning and instruct</option>
+              </select>
+            </div>
+            {Object.entries(fields).map(([key, value]) => (
+              <div key={key} className="tier-field" style={{ marginTop: 0 }}>
+                <div className="muted field-label">{FIELD_LABELS[key] ?? key}</div>
+                <input
+                  className="input"
+                  value={value}
+                  aria-label={FIELD_LABELS[key] ?? key}
+                  onChange={(e) => setFields((cur) => ({ ...cur, [key]: e.target.value }))}
+                />
               </div>
             ))}
           </div>

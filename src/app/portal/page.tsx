@@ -4,7 +4,7 @@ import { getUserById } from "@/lib/users";
 import { balanceSeconds } from "@/lib/credits";
 import { acceptedCoins } from "@/lib/gateway";
 import { TIERS, priceUsdCents } from "@/lib/pricing";
-import { CLUSTERS, MODELS, packUsdCents } from "@/lib/gpu/catalog";
+import { CLUSTERS, MODELS, packUsdCents, rateUsdCents } from "@/lib/gpu/catalog";
 import { listPurchases } from "@/lib/purchases";
 import PortalClient, { type PortalModel } from "./portal-client";
 
@@ -30,7 +30,7 @@ function portalModels(): PortalModel[] {
       hostRamGb: c.hostRamGb,
       estTokS: c.estTokS,
       note: c.note,
-      rateHrUsd: packUsdCents(c.id, 1) / 100,
+      rateHrUsd: rateUsdCents(c.id) / 100,
       tiers: TIERS.map((t) => ({ hours: t.hours, discount: t.discount, cents: packUsdCents(c.id, t.hours) })),
     })),
   }));

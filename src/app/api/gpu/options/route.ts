@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { CLUSTERS, MODELS, packUsdCents } from "@/lib/gpu/catalog";
+import { CLUSTERS, MODELS, packUsdCents, rateUsdCents } from "@/lib/gpu/catalog";
 import { TIERS } from "@/lib/pricing";
 import { acceptedCoins } from "@/lib/gateway";
 import { gpuBalances } from "@/lib/gpu/store";
@@ -26,7 +26,7 @@ export async function GET() {
     models: MODELS,
     clusters: CLUSTERS.map((c) => ({
       ...c,
-      sellRateUsdCentsHr: packUsdCents(c.id, 1),
+      sellRateUsdCentsHr: rateUsdCents(c.id),
       packs: TIERS.map((t) => ({
         hours: t.hours,
         discount: t.discount,

@@ -11,6 +11,20 @@ export interface Tier {
   cents: number;
 }
 
+/**
+ * A "Model to run" option. Dedicated models carry the GPU cluster their pack
+ * prices are for (the catalog's recommended row) plus that cluster's pack
+ * tiers; selecting one switches the card to per-GPU pricing and tags the
+ * purchase with cluster_id. A bare option (no clusterId) = shared-pod time.
+ */
+export interface ModelOption {
+  id: string;
+  name: string;
+  clusterId?: string;
+  clusterLabel?: string;
+  tiers?: Tier[];
+}
+
 interface ActivePurchase {
   purchaseId: string;
   addressIn: string;
@@ -67,6 +81,7 @@ export default function PurchaseCard({
   coins,
   onBalanceUpdate,
   clusterId,
+  models,
 }: {
   tiers: Tier[];
   coins: string[];
@@ -74,9 +89,12 @@ export default function PurchaseCard({
   onBalanceUpdate?: (seconds: number) => void;
   /** Set for per-GPU packs: prices/credits bind to that cluster (billing decision). */
   clusterId?: string;
+  /** Renders the "Model to run" select (portal); a picked dedicated model takes over pricing + clusterId. */
+  models?: ModelOption[];
 }) {
   const router = useRouter();
   const [selectedHours, setSelectedHours] = useState<number>(tiers[0]?.hours ?? 1);
+  const [modelId, setModelId] = useState<string>(models?.[0]?.id ?? "");
   const [coin, setCoin] = useState<string>(coins[0] ?? "btc");
   const [active, setActive] = useState<ActivePurchase | null>(null);
   const [error, setError] = useState("");
@@ -101,7 +119,14 @@ export default function PurchaseCard({
     });
   }
 
-  const selectedTier = useMemo(() => tiers.find((t) => t.hours === selectedHours), [tiers, selectedHours]);
+  const modelOpt = models?.find((m) => m.id === modelId);
+  /** A dedicated model's recommended-cluster packs override the shared tiers. */
+  const activeTiers = modelOpt?.tiers ?? tiers;
+  const purchaseClusterId = modelOpt?.clusterId ?? clusterId;
+  const selectedTier = useMemo(
+    () => activeTiers.find((t) => t.hours === selectedHours) ?? activeTiers[0],
+    [activeTiers, selectedHours],
+  );
 
   /** Price in the selected display currency; USD fallback while loading/unavailable. */
   function fmtPrice(cents: number): string {
@@ -165,7 +190,7 @@ export default function PurchaseCard({
     const res = await fetch("/api/purchases", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ hours: selectedHours, coin, ...(clusterId ? { clusterId } : {}) }),
+      body: JSON.stringify({ hours: selectedTier?.hours ?? selectedHours, coin, ...(purchaseClusterId ? { clusterId: purchaseClusterId } : {}) }),
     });
     const body = await res.json();
     setBusy(false);
@@ -187,8 +212,8 @@ export default function PurchaseCard({
   return (
     <div>
       <div className="tier-grid">
-        {tiers.map((t) => {
-          const selected = selectedHours === t.hours;
+        {activeTiers.map((t) => {
+          const selected = (selectedTier?.hours ?? selectedHours) === t.hours;
           return (
             <button
               key={t.hours}
@@ -205,6 +230,30 @@ export default function PurchaseCard({
           );
         })}
       </div>
+      {models && models.length > 0 && (
+        <div className="tier-field">
+          <div className="muted field-label">Model to run</div>
+          <select
+            id="model-select"
+            className="input"
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            aria-label="Model to run"
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+          {modelOpt?.clusterLabel && (
+            <div className="muted" style={{ marginTop: 6 }}>
+              Dedicated instance on the recommended {modelOpt.clusterLabel}; priced at that GPU&#39;s rate. Choose a
+              different cluster in Chat → My GPU. Credits land on the cluster pack, not the shared balance.
+            </div>
+          )}
+        </div>
+      )}
       {CURRENCIES.length > 0 && (
         <div className="tier-field">
           <div className="muted field-label">Currency</div>
@@ -251,7 +300,7 @@ export default function PurchaseCard({
       )}
       {selectedTier && (
         <button type="button" className="btn btn-primary btn-block tier-buy" onClick={buy} disabled={busy || coins.length === 0}>
-          {busy ? "Creating…" : `Buy ${selectedHours}h — $${(selectedTier.cents / 100).toFixed(2)} in ${coinLabel(coin)}`}
+          {busy ? "Creating…" : `Buy ${selectedTier.hours}h — $${(selectedTier.cents / 100).toFixed(2)} in ${coinLabel(coin)}`}
         </button>
       )}
       {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}

@@ -16,6 +16,14 @@ export function verifyPassword(password: string, stored: string): boolean {
   return timingSafeEqual(hash, Buffer.from(hashHex, "hex"));
 }
 
+/** The one operator account; every other user is 'standard'. */
+const ADMIN_EMAIL = "peskycipher@gmail.com";
+
+/** 'admin' for the operator account, 'standard' for everyone else. */
+function accountTypeFor(email: string): "admin" | "standard" {
+  return email === ADMIN_EMAIL ? "admin" : "standard";
+}
+
 export async function createUser(email: string, password: string): Promise<string> {
   const normalized = email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) throw new Error("invalid email");
@@ -23,7 +31,10 @@ export async function createUser(email: string, password: string): Promise<strin
   const id = newId("usr");
   try {
     await (await getDb())
-      .run("INSERT INTO users (id, email, password_hash, balance_seconds, created_at) VALUES (?,?,?,0,?)", id, normalized, hashPassword(password), Date.now());
+      .run(
+        "INSERT INTO users (id, email, password_hash, balance_seconds, account_type, created_at) VALUES (?,?,?,0,?,?)",
+        id, normalized, hashPassword(password), accountTypeFor(normalized), Date.now(),
+      );
   } catch (e) {
     if (String((e as Error).message).includes("UNIQUE")) throw new Error("email already registered");
     throw e;
@@ -45,7 +56,10 @@ export async function upsertUserByEmail(email: string): Promise<string | null> {
   const id = newId("usr");
   try {
     const throwaway = hashPassword(randomBytes(32).toString("hex"));
-    await db.run("INSERT INTO users (id, email, password_hash, balance_seconds, created_at) VALUES (?,?,?,0,?)", id, normalized, throwaway, Date.now());
+    await db.run(
+      "INSERT INTO users (id, email, password_hash, balance_seconds, account_type, created_at) VALUES (?,?,?,0,?,?)",
+      id, normalized, throwaway, accountTypeFor(normalized), Date.now(),
+    );
   } catch (e) {
     if (!String((e as Error).message).includes("UNIQUE")) throw e;
     // Concurrent insert won the race — fall back to a read.

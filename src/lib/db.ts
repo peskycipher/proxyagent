@@ -171,6 +171,10 @@ const MIGRATIONS = [
   // Per-GPU credit packs: purchases carry the cluster they price against,
   // seconds land in gpu_balances instead of the shared users.balance_seconds.
   "ALTER TABLE purchases ADD COLUMN cluster_id TEXT",
+  // Account role. New rows get 'standard' from the column default; the seed
+  // below pins the operator account to 'admin' (idempotent).
+  "ALTER TABLE users ADD COLUMN account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin'))",
+  "UPDATE users SET account_type = 'admin' WHERE email = 'peskycipher@gmail.com'",
   "CREATE TABLE IF NOT EXISTS gpu_balances (\n  user_id TEXT NOT NULL REFERENCES users(id),\n  cluster_id TEXT NOT NULL,\n  balance_seconds INTEGER NOT NULL DEFAULT 0 CHECK (balance_seconds >= 0),\n  PRIMARY KEY (user_id, cluster_id)\n)",
   "CREATE TABLE IF NOT EXISTS user_pods (\n  user_id TEXT PRIMARY KEY REFERENCES users(id),\n  cluster_id TEXT NOT NULL,\n  instance_id INTEGER,\n  state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off','starting','running')),\n  endpoint TEXT,\n  api_key TEXT,\n  billed_upto INTEGER,\n  last_activity_at INTEGER,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n)",
 ];

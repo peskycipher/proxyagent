@@ -12,12 +12,12 @@ import {
   BilledStream,
   openAiSseDelta,
   persistAssistantMessage,
-} from "@/lib/billed-stream";
+} from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
 import { dedicatedTarget } from "@/lib/gpu/lifecycle";
 import { gpuControl } from "@/lib/gpu/control";
 import { gpuBalance } from "@/lib/gpu/store";
-import { historyBudgets, trimHistory } from "@/lib/chat-history";
+import { historyBudgets, trimHistory } from "@/lib/chat/chat-history";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
 
@@ -45,7 +45,7 @@ export async function POST(req: Request) {
 
   // One stream at a time per account (chat_locks TTL row — no parallel
   // double-burn of credits, across instances and after crashes) plus a
-  // paid-credit gate; shared with /llama-ui (lib/billed-stream.ts).
+  // paid-credit gate; shared with /llama-ui (lib/chat/billed-stream.ts).
   const gate = await billedStreamGate("chat", userId, gpu?.balanceSeconds);
   if (gate instanceof Response) return gate;
   const balance = gate.balance;
@@ -89,7 +89,7 @@ export async function POST(req: Request) {
     "SELECT role, content FROM messages WHERE chat_id = ? ORDER BY created_at ASC",
     effectiveChatId,
   );
-  // Bound the prompt: newest messages win (see lib/chat-history.ts) so long
+  // Bound the prompt: newest messages win (see lib/chat/chat-history.ts) so long
   // chats cannot overflow the model context or bloat every request.
   const history = trimHistory(
     allHistory,
@@ -99,7 +99,7 @@ export async function POST(req: Request) {
 
   const encoder = new TextEncoder();
   // Lifecycle (stop-loss abort, lock/lease heartbeat, metered debit, page-clock
-  // resume, lock release) lives in lib/billed-stream.ts; this route supplies
+  // resume, lock release) lives in lib/chat/billed-stream.ts; this route supplies
   // the transcript persistence and SSE protocol via the finalize callback.
   const bs = new BilledStream({
     source: "chat",

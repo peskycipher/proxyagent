@@ -5,7 +5,7 @@ import {
   BilledStream,
   openAiSseDelta,
   persistAssistantMessage,
-} from "@/lib/billed-stream";
+} from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
 import { track } from "@/lib/telemetry";
 import { llamaBase } from "@/lib/vast";
@@ -133,7 +133,7 @@ export async function GET(
  * Billing-gated pass-through of an OpenAI streaming completion.
  * Lifecycle (per-user lock, balance gate, stop-loss capped at pre-stream
  * balance, lease touches, page-clock pause/resume, metered debit) lives in
- * lib/billed-stream.ts, identical to /api/chat. Differences from /api/chat:
+ * lib/chat/billed-stream.ts, identical to /api/chat. Differences from /api/chat:
  * the SSE payload is passed through byte-identical (the WebUI is a native
  * OpenAI SSE client), and threads live browser-side — we persist only a flat
  * audit transcript (one chat row per completion).
@@ -185,7 +185,7 @@ async function proxyBillingCompletion(
   }
 
   // Lifecycle (stop-loss abort, lock/lease heartbeat, metered debit, page-clock
-  // resume, lock release) lives in lib/billed-stream.ts; this route supplies
+  // resume, lock release) lives in lib/chat/billed-stream.ts; this route supplies
   // only the audit-row persistence and completed event via the finalize callback.
   const bs = new BilledStream({
     source: "llamaproxy",

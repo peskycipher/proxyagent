@@ -11,7 +11,7 @@ async function fresh() {
   const dbMod = await import("@/lib/db");
   const creditsMod = await import("@/lib/credits");
   const usersMod = await import("@/lib/users");
-  const presenceMod = await import("@/lib/chat-presence");
+  const presenceMod = await import("@/lib/chat/chat-presence");
   return {
     db: await dbMod.getDb(),
     ...creditsMod,

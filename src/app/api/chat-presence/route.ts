@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { openTick, openTickHold } from "@/lib/chat-presence";
+import { openTick, openTickHold } from "@/lib/chat/chat-presence";
 import { podControl } from "@/lib/pod/control";
 import { dedicatedActive, gpuBalanceForUser } from "@/lib/gpu/lifecycle";
 import { gpuControl } from "@/lib/gpu/control";

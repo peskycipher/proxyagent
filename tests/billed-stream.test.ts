@@ -12,9 +12,9 @@ async function fresh() {
   const dbMod = await import("@/lib/db");
   const usersMod = await import("@/lib/users");
   const creditsMod = await import("@/lib/credits");
-  const lockMod = await import("@/lib/chat-lock");
-  const presenceMod = await import("@/lib/chat-presence");
-  const mod = await import("@/lib/billed-stream");
+  const lockMod = await import("@/lib/chat/chat-lock");
+  const presenceMod = await import("@/lib/chat/chat-presence");
+  const mod = await import("@/lib/chat/billed-stream");
   return { db: await dbMod.getDb(), ...usersMod, ...creditsMod, ...lockMod, ...presenceMod, ...mod };
 }
 

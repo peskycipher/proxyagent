@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { trimHistory, historyBudgets } from "@/lib/chat-history";
+import { trimHistory, historyBudgets } from "@/lib/chat/chat-history";
 
 describe("trimHistory", () => {
   const m = (role: string, content: string) => ({ role, content });

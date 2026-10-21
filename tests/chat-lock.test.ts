@@ -10,7 +10,7 @@ async function fresh() {
   process.env.APP_DB_PATH = TMP;
   const db = await import("@/lib/db");
   const users = await import("@/lib/users");
-  const lock = await import("@/lib/chat-lock");
+  const lock = await import("@/lib/chat/chat-lock");
   return { db, users, lock };
 }
 

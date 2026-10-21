@@ -9,13 +9,13 @@
  * lives here so billing/lock semantics change in exactly one place.
  */
 import { Meter } from "@/lib/meter";
-import { pauseStream, resumeStream } from "@/lib/chat-presence";
+import { pauseStream, resumeStream } from "@/lib/chat/chat-presence";
 import {
   acquireChatLock,
   releaseChatLock,
   renewChatLock,
   CHAT_LOCK_RENEW_INTERVAL_MS,
-} from "@/lib/chat-lock";
+} from "@/lib/chat/chat-lock";
 import {
   beginModelStream,
   endModelStream,

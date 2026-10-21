@@ -30,7 +30,7 @@ export class VastProvisionError extends Error {
 }
 
 /** Dedicated rentals ride the platform account (user never needs a vast key). */
-function platformKey(): string {
+export function platformKey(): string {
   const key = process.env.VAST_API_KEY;
   if (!key) throw new Error("VAST_API_KEY not configured");
   return key;

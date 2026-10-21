@@ -114,7 +114,18 @@ export async function startGpuPod(
     track("gpu.instance_created", { "app.user.id": userId, "app.gpu.cluster": clusterId, "app.pod.id": String(instanceId) });
     return statusFromRow(await getPodRow(userId));
   } finally {
-    await releaseStartLease(userId, lease);
+    // The release must not supersede the start's own outcome (return value
+    // or the create's error): a D1 blip here just leaves the lease to
+    // self-expire, so contain and log it.
+    try {
+      await releaseStartLease(userId, lease);
+    } catch (e) {
+      logger.error("gpu start: lease release failed — left to self-expire", {
+        userId,
+        clusterId,
+        error: (e as Error).message,
+      });
+    }
   }
 }
 

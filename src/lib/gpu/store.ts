@@ -156,8 +156,16 @@ export async function touchPodActivity(userId: string): Promise<void> {
  * creates; the loser throws and leaves its credits banked. Self-expiring so
  * a crashed holder cannot wedge future starts; the holder releases on every
  * path that returns.
+ *
+ * The 180s TTL is ~2x the abort-bounded longest legitimate hold (every
+ * provider call in the create chain carries its own fetch cap — offer
+ * search ≤30s (cached), create PUT ≤30s, HF weights ≤20s, plus a ≤30s
+ * destroy when a cluster switch crosses expiry — ≤110s stacked worst
+ * case), so an in-flight create never outlives the lease. The cost of the
+ * margin is bounded: a crashed holder wedges starts at most this long
+ * before self-expiry.
  */
-export const GPU_START_LEASE_TTL_MS = 90_000;
+export const GPU_START_LEASE_TTL_MS = 180_000;
 
 /** Returns the lease token when acquired, null when a live lease is held. */
 export async function acquireStartLease(userId: string): Promise<string | null> {

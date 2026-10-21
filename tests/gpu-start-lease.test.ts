@@ -26,6 +26,26 @@ vi.mock("@/lib/gpu/provision", async (importOriginal) => {
   };
 });
 
+/**
+ * Scoped store mock (vi.doMock — NOT file-scope vi.mock): a file-scope mock
+ * factory is evaluated once per file, so real functions spread through it
+ * would pin every later test to the first test's sqlite file. doMock applies
+ * to the next import inside the same reset snapshot, which is what those
+ * release-failure tests want. Cleanup in afterEach (doUnmock).
+ */
+async function freshWithFailingRelease() {
+  vi.doMock("@/lib/gpu/store", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/lib/gpu/store")>();
+    return {
+      ...actual,
+      releaseStartLease: async () => {
+        throw new Error("D1 outage");
+      },
+    };
+  });
+  return fresh();
+}
+
 async function fresh() {
   fs.mkdirSync(path.dirname(TMP), { recursive: true });
   if (fs.existsSync(TMP)) fs.rmSync(TMP);
@@ -46,6 +66,7 @@ afterEach(() => {
   delete process.env.VAST_API_KEY;
   fakeCreate.mockReset();
   fakeDestroy.mockReset();
+  vi.doUnmock("@/lib/gpu/store");
 });
 
 describe("gpu start lease (per-user instance-creation reservation)", () => {
@@ -201,5 +222,41 @@ describe("gpu start lease (per-user instance-creation reservation)", () => {
     expect(fakeCreate).not.toHaveBeenCalled();
     expect(fakeDestroy).not.toHaveBeenCalled();
     expect(await (await m.getDb()).get("SELECT * FROM gpu_start_leases")).toBeUndefined();
+  });
+
+  it("the TTL margin covers the abort-bounded worst-case create chain", async () => {
+    // Every provider call in the hold window has its own fetch cap (vast
+    // offer search ≤30s cached, create PUT ≤30s, HF weights ≤20s, plus a
+    // ≤30s destroy across a cluster switch) — ≤110s stacked worst case.
+    // The lease must comfortably outlive that so a create in flight is
+    // never taken over (the duplicate-rental regression this slice closes).
+    const { GPU_START_LEASE_TTL_MS } = await import("@/lib/gpu/store");
+    // 176_000 = 1.6× the 110s stacked worst case (constant is 180s)
+    expect(GPU_START_LEASE_TTL_MS).toBeGreaterThanOrEqual(176_000);
+  });
+
+  it("a failing lease release preserves the successful start and its lease is left to self-expire", async () => {
+    vi.resetModules();
+    const m = await freshWithFailingRelease();
+    const uid = await m.users.createUser("e@example.com", "password123");
+    await m.creditGpu(uid, "rtx4090x4", 21_600, "test");
+    fakeCreate.mockResolvedValue(606);
+    // the release failure must NOT surface as the start's own outcome
+    const status = await m.startGpuPod(uid, "rtx4090x4");
+    expect(status.instanceId).toBe(606);
+    expect(fakeCreate).toHaveBeenCalledTimes(1);
+    // the lease could not be released: it stays until TTL expiry
+    expect(await (await m.getDb()).get("SELECT * FROM gpu_start_leases")).toBeDefined();
+  });
+
+  it("a failing lease release must not mask the create error", async () => {
+    vi.resetModules();
+    const m = await freshWithFailingRelease();
+    const uid = await m.users.createUser("f@example.com", "password123");
+    await m.creditGpu(uid, "rtx4090x4", 21_600, "test");
+    fakeCreate.mockRejectedValue(new Error("no rentable offers"));
+    await expect(m.startGpuPod(uid, "rtx4090x4")).rejects.toThrow(
+      "could not rent an instance right now: no rentable offers",
+    );
   });
 });

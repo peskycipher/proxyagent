@@ -82,17 +82,21 @@ export function rateUsdCents(clusterId: string): number {
   return Math.round(c.costHrUsd * 100 * SELL_MARKUP);
 }
 
-/**
- * Price of a per-GPU credit pack in whole USD cents. Same block sizes and
- * volume discounts as the shared-pod tiers (lib/pricing.ts), but at the
- * selected cluster's rate.
- */
+/** Price of a per-GPU credit pack in whole USD cents, at the catalog rate. */
 export function packUsdCents(clusterId: string, hours: number): number {
+  return packUsdCentsFromRate(rateUsdCents(clusterId), hours);
+}
+
+/**
+ * Pack price in whole USD cents at a given hourly rate (catalog or live) —
+ * same block sizes and discounts either way. Shared by the portal display
+ * and the purchase charge so they cannot drift apart.
+ */
+export function packUsdCentsFromRate(rateCents: number, hours: number): number {
   const tier = TIERS.find((t) => t.hours === hours);
   if (!tier) throw new Error(`Unknown block size: ${hours}h`);
-  const baseCents = rateUsdCents(clusterId) * hours;
   const discountBp = Math.round(tier.discount * 10000);
-  const net = baseCents * (10000 - discountBp);
+  const net = rateCents * hours * (10000 - discountBp);
   return Math.floor((net + 5000) / 10000); // round half-up, integer math
 }
 
@@ -105,6 +109,8 @@ export interface VastOffer {
   id: number;
   rentable?: boolean;
   reliability2?: number;
+  /** Dollars/hour for the offer (vast's dph_total). Optional: older callers omit it. */
+  dphTotal?: number | null;
   priceDolhr?: number | null;
 }
 

@@ -66,7 +66,9 @@ export async function creditGpu(
 /**
  * Debit consumed uptime, clamped at the remaining balance (a tick that
  * outlasts the balance bills exactly what was left, never overdrafts).
- * Returns the seconds actually billed.
+ * Returns the seconds actually billed — 0 when a concurrent debit took the
+ * balance first (the guard makes the write a no-op; the winner billed this
+ * window and advanced the clock).
  */
 export async function debitGpu(
   userId: string,
@@ -79,17 +81,17 @@ export async function debitGpu(
   const bal = await gpuBalance(userId, clusterId);
   const billed = Math.min(bal, seconds);
   if (billed <= 0) return 0;
-  await db.batch([
+  const res = await db.batch([
     {
-      sql: "UPDATE gpu_balances SET balance_seconds = balance_seconds - ? WHERE user_id = ? AND cluster_id = ?",
-      params: [billed, userId, clusterId],
+      sql: "INSERT INTO credit_txns (id, user_id, delta_seconds, reason, ref, created_at) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM gpu_balances WHERE user_id = ? AND cluster_id = ? AND balance_seconds >= ?)",
+      params: [newId("txn"), userId, -billed, "gpu_uptime", ref, Date.now(), userId, clusterId, billed],
     },
     {
-      sql: "INSERT INTO credit_txns (id, user_id, delta_seconds, reason, ref, created_at) VALUES (?,?,?,?,?,?)",
-      params: [newId("txn"), userId, -billed, "gpu_uptime", ref, Date.now()],
+      sql: "UPDATE gpu_balances SET balance_seconds = balance_seconds - ? WHERE user_id = ? AND cluster_id = ? AND balance_seconds >= ?",
+      params: [billed, userId, clusterId, billed],
     },
   ]);
-  return billed;
+  return (res[0]?.changes ?? 0) > 0 ? billed : 0;
 }
 
 // ---------------------------------------------------------------- user_pods --

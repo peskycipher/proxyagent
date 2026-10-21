@@ -78,9 +78,9 @@ export async function getUserByEmail(email: string): Promise<{ id: string; email
   return row ?? null;
 }
 
-export async function getUserById(id: string): Promise<{ id: string; email: string; balance_seconds: number; avatar: string | null; username: string | null } | null> {
+export async function getUserById(id: string): Promise<{ id: string; email: string; balance_seconds: number; avatar: string | null; username: string | null; account_type: string } | null> {
   const row = await (await getDb())
-    .get<{ id: string; email: string; balance_seconds: number; avatar: string | null; username: string | null }>("SELECT id, email, balance_seconds, avatar, username FROM users WHERE id = ?", id);
+    .get<{ id: string; email: string; balance_seconds: number; avatar: string | null; username: string | null; account_type: string }>("SELECT id, email, balance_seconds, avatar, username, account_type FROM users WHERE id = ?", id);
   return row ?? null;
 }
 

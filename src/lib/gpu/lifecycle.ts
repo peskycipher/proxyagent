@@ -129,7 +129,8 @@ export async function reconcileGpuPod(userId: string): Promise<GpuStatus> {
     if (elapsed > 0 && balance > 0) {
       const billed = await debitGpu(userId, row.cluster_id, elapsed, `gpu:${row.cluster_id}:instance:${row.instance_id}`);
       balance -= billed;
-      await putPodRow(userId, { billed_upto: upto + billed });
+      // billed is seconds; the clock is epoch ms — convert before adding.
+      await putPodRow(userId, { billed_upto: upto + billed * 1000 });
     }
     if (balance <= 0) {
       await destroyQuietly(userId, { ...row, ...patch }, "balance_exhausted");

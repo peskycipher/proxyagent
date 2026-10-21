@@ -20,8 +20,8 @@ describe("pricing", () => {
 
   it("exposes the documented tiers", () => {
     expect(PRICE_PER_HOUR_USD).toBe(1.59);
-    expect(TIERS.map((t) => t.hours)).toEqual([12, 24, 72, 120]);
-    expect(TIERS.map((t) => t.discount)).toEqual([0, 0.05, 0.1, 0.15]);
+    expect(TIERS.map((t) => t.hours)).toEqual([1, 3, 6, 12, 24, 72, 120]);
+    expect(TIERS.map((t) => t.discount)).toEqual([0, 0, 0, 0, 0.05, 0.1, 0.15]);
     for (const t of TIERS) expect(tierFor(t.hours)).toBe(t);
   });
 

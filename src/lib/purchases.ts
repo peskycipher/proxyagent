@@ -1,7 +1,8 @@
 import { getDb, newId, type DbStmt } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { priceUsdCents, secondsForBlock, tierFor } from "@/lib/pricing";
-import { clusterById, packUsdCents } from "@/lib/gpu/catalog";
+import { clusterById, packUsdCentsFromRate } from "@/lib/gpu/catalog";
+import { liveRateCents } from "@/lib/gpu/provision";
 
 export interface PurchaseRow {
   id: string;
@@ -28,13 +29,18 @@ export async function createPurchase(
 ): Promise<PurchaseRow> {
   tierFor(hours); // throws for unknown block sizes
   if (clusterId && !clusterById(clusterId)) throw new Error(`Unknown cluster: ${clusterId}`);
+  // The charge uses the same live rate the portal displayed (liveRentCents
+  // is shared with /api/gpu/clusters) — seconds may pass between display and
+  // purchase, so live prices can drift slightly, never to the stale
+  // catalog-vs-live mismatch of old.
+  const rate = clusterId ? await liveRateCents(clusterId) : null;
   const row: PurchaseRow = {
     id: newId("pur"),
     user_id: userId,
     coin,
     address_in: null,
     seconds: secondsForBlock(hours),
-    amount_usd_cents: clusterId ? packUsdCents(clusterId, hours) : priceUsdCents(hours),
+    amount_usd_cents: rate ? packUsdCentsFromRate(rate.cents, hours) : priceUsdCents(hours),
     status: "pending",
     created_at: Date.now(),
     confirmed_at: null,

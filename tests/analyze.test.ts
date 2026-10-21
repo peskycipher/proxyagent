@@ -28,9 +28,13 @@ describe("analyzeReadme", () => {
     expect(a.weightsGb).toBe(83.9);
   });
 
-  it("fixes context at 256K and output at 32K", () => {
-    expect(a.contextTokens).toBe(262144);
-    expect(a.maxOutputTokens).toBe(32768);
+  it("reads the context the card states", () => {
+    expect(a.contextTokens).toBe(256 * 1024);
+  });
+
+  it("leaves the output caps empty when the card doesn't state them", () => {
+    expect(a.reasoningTokens).toBeNull();
+    expect(a.responseTokens).toBeNull();
   });
 
   it("names the thinking levels the card mentions", () => {

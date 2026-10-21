@@ -41,14 +41,20 @@ export interface ModelAnalysis {
   quant: string | null;
   /** Every quant the repo publishes, recommended one first. */
   quants: string[];
+  /** Weight file size per quant, GB. The weights field follows the selection. */
+  weightsByQuant: Record<string, number>;
   /** Weights of the recommended quant, GB. */
   weightsGb: number | null;
   /** "reasoning" | "instruct" | "both" — which modes the card documents. */
   mode: "reasoning" | "instruct" | "both" | null;
   /** Thinking levels the card names (none/low/medium/high/xhigh, …). */
   thinkingLevels: string[];
-  contextTokens: number;
-  maxOutputTokens: number;
+  /** Native context length the README states, in tokens. */
+  contextTokens: number | null;
+  /** Maximum reasoning-content length the README recommends, in tokens. */
+  reasoningTokens: number | null;
+  /** Maximum final-response length the README recommends, in tokens. */
+  responseTokens: number | null;
   sampler: SamplerSettings;
   /** Human-readable notes on what was found vs assumed. */
   notes: string[];
@@ -124,8 +130,11 @@ export function analyzeReadme(repo: string, readme: string, weightsGb: number | 
   const hasInstruct = /instruct mode/i.test(readme);
   const mode = hasReasoning && hasInstruct ? "both" : hasReasoning ? "reasoning" : hasInstruct ? "instruct" : null;
 
-  const context = /256\s?K|262[,.]?144/i.test(readme) ? TARGET_CONTEXT : TARGET_CONTEXT;
-  if (!/256\s?K|262[,.]?144/i.test(readme)) notes.push("Context not stated; 256K is the required target.");
+  const context = readTokens(readme, /context(?:\s+length|\s+max)?[^\d]{0,24}(\d[\d,.]*\s*[kK]?)/i);
+  if (context === null) notes.push("Context length not stated in the README.");
+  // Cards state the two caps separately: reasoning content, then the final response.
+  const reasoningOut = readTokens(readme, /reasoning content[^\d]{0,40}(\d[\d,.]*\s*[kK]?)/i);
+  const responseOut = readTokens(readme, /final response[^\d]{0,40}(\d[\d,.]*\s*[kK]?)/i);
 
   if (!quant) notes.push("No recommended quant found; GPU sizing uses the largest GGUF.");
 
@@ -134,14 +143,30 @@ export function analyzeReadme(repo: string, readme: string, weightsGb: number | 
     name: extractName(readme),
     quant,
     quants: quant ? [quant] : [],
+    weightsByQuant: {},
     weightsGb,
     mode,
     thinkingLevels,
     contextTokens: context,
-    maxOutputTokens: TARGET_OUTPUT,
+    reasoningTokens: reasoningOut,
+    responseTokens: responseOut,
     sampler,
     notes,
   };
+}
+
+/**
+ * A token count from the README: "256K", "262,144", "32,000". Returns null
+ * when the pattern isn't present — the caller records that as a note.
+ */
+function readTokens(readme: string, re: RegExp): number | null {
+  const m = readme.match(re);
+  if (!m) return null;
+  const raw = m[1].trim().replace(/,/g, "");
+  const scaled = /k$/i.test(raw);
+  const n = Number(raw.replace(/k$/i, ""));
+  if (!Number.isFinite(n)) return null;
+  return Math.round(scaled ? n * 1024 : n);
 }
 
 /** "Temp 1, rep pen 1 (off), topK 64, topp: .95, minp 0.05" and "TOOLS: temp .6". */
@@ -339,7 +364,13 @@ export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
   analysis.quants = analysis.quant
     ? [analysis.quant, ...available.filter((q) => q !== analysis.quant)]
     : available;
-  const weights = await weightsGb(repo, weightFiles(siblings, analysis.quant));
+  // Size every published quant so the weights field can follow the select.
+  const sized = await Promise.all(analysis.quants.map(async (q) => [
+    q,
+    await weightsGb(repo, weightFiles(siblings, q)),
+  ] as const));
+  analysis.weightsByQuant = Object.fromEntries(sized.filter((e): e is [string, number] => e[1] !== null));
+  const weights = analysis.weightsByQuant[analysis.quant ?? ""] ?? null;
   analysis.weightsGb = weights;
 
   // Architecture defaults match the Qwen3.8-Flash-Next card: 48 layers of

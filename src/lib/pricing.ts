@@ -9,6 +9,9 @@ export interface Tier {
 }
 
 export const TIERS: readonly Tier[] = [
+  { hours: 1, discount: 0 },
+  { hours: 3, discount: 0 },
+  { hours: 6, discount: 0 },
   { hours: 12, discount: 0 },
   { hours: 24, discount: 0.05 },
   { hours: 72, discount: 0.1 },

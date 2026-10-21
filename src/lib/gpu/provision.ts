@@ -16,7 +16,7 @@
  * here — it is the idle/zero-balance teardown the user chose.
  */
 
-import { DISK_GB, offerSearchBody, pickBestOffer, type VastOffer } from "./catalog";
+import { DISK_GB, offerSearchBody, pickBestOffer, rateUsdCents, SELL_MARKUP, type VastOffer } from "./catalog";
 import { ONSTARTUP_SCRIPT } from "./onstartup-script";
 
 const API_BASE = "https://console.vast.ai/api/v0";
@@ -61,8 +61,37 @@ async function vast(path: string, method: string, body?: unknown): Promise<unkno
 
 /** Rentable offers for a cluster, best first (see catalog.pickBestOffer). */
 export async function searchOffers(clusterId: string): Promise<VastOffer[]> {
-  const body = (await vast("/bundles/", "POST", offerSearchBody(clusterId))) as { offers?: VastOffer[] };
-  return body.offers ?? [];
+  const body = (await vast("/bundles/", "POST", offerSearchBody(clusterId))) as {
+    offers?: Array<VastOffer & { dph_total?: number | null }>;
+  };
+  return (body.offers ?? []).map((o) => ({ ...o, dphTotal: o.dph_total ?? null }));
+}
+
+/**
+ * Live rent for a cluster: the cheapest rentable offer's dollars/hour
+ * (vast's dph_total — GPU plus the disk the rental allocates), or null when
+ * nothing is rentable right now. The catalog's costHrUsd is only an
+ * estimate; this is what an instance would actually cost.
+ */
+export async function liveOfferPrice(clusterId: string): Promise<number | null> {
+  const priced = (await searchOffers(clusterId))
+    .map((o) => o.dphTotal)
+    .filter((p): p is number => typeof p === "number" && p > 0);
+  return priced.length ? Math.min(...priced) : null;
+}
+
+/**
+ * The sell rate for a cluster in whole USD cents per hour: the cheapest
+ * live rentable offer plus the platform margin, falling back to the catalog
+ * estimate (already marked up) when the market has nothing or the search
+ * fails. ONE source for both the price the portal shows and the price a
+ * purchase charges — /api/gpu/clusters and createPurchase both call this.
+ */
+export async function liveRateCents(clusterId: string): Promise<{ cents: number; estimated: boolean }> {
+  const live = await liveOfferPrice(clusterId).catch(() => null);
+  return live === null
+    ? { cents: rateUsdCents(clusterId), estimated: true }
+    : { cents: Math.round(live * 100 * SELL_MARKUP), estimated: false };
 }
 
 export interface InstanceInfo {

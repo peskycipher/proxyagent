@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { signOut } from "next-auth/react";
 import PurchaseCard, { fmt, type Tier } from "@/components/payment/purchase-card";
 import { CLUSTERS } from "@/lib/gpu/catalog";
@@ -36,11 +36,10 @@ export interface PortalCluster {
   tiers: Tier[];
 }
 
-/** A model from the vast.sh script plus the clusters computed for it. */
+/** A model from the vast.sh script. Its clusters load from /api/gpu/clusters. */
 export interface PortalModel {
   id: string;
   name: string;
-  clusters: PortalCluster[];
 }
 
 /** Coin id -> display label: "trc20_usdt" -> "TRC20 USDT", "btc" -> "BTC". */
@@ -54,24 +53,44 @@ export default function PortalClient({
   tiers,
   coins,
   models,
+  isAdmin,
   purchases,
 }: {
   email: string;
   balanceSeconds: number;
   tiers: Tier[];
   coins: string[];
-  /** Models from the vast.sh script, each with the clusters able to run it. */
+  /** Models from the vast.sh script (names only — clusters load on selection). */
   models?: PortalModel[];
+  /** Admin accounts get the link to model management. */
+  isAdmin?: boolean;
   purchases: PastPurchase[];
 }) {
   const [balance, setBalance] = useState(balanceSeconds);
   /** "" = shared pod; a model id reveals its cluster table. */
   const [modelId, setModelId] = useState("");
   const [clusterId, setClusterId] = useState("");
+  /** Clusters for the picked model, fetched (and live-priced) on selection. */
+  const [clusters, setClusters] = useState<PortalCluster[] | null>(null);
+  const [clustersLoading, setClustersLoading] = useState(false);
+  const [clustersError, setClustersError] = useState("");
+  /** Host for the purchase card's currency select (top-right of the heading). */
+  const currencySlotRef = useRef<HTMLDivElement>(null);
+  const [currencySlot, setCurrencySlot] = useState<HTMLElement | null>(null);
+  /** Host for the time-block buttons (a row under the selected cluster). */
+  const tiersSlotRef = useRef<HTMLDivElement>(null);
+  const [tiersSlot, setTiersSlot] = useState<HTMLElement | null>(null);
+  // Slots mount after the first render (the tiers one only once a cluster is
+  // picked); capture them so the card can portal into the heading and row.
+  useEffect(() => {
+    setCurrencySlot(currencySlotRef.current);
+    setTiersSlot(tiersSlotRef.current);
+  }, [clusterId]);
 
   const model = models?.find((m) => m.id === modelId);
-  const cluster = model?.clusters.find((c) => c.id === clusterId);
-  const activeTiers = cluster?.tiers ?? tiers;
+  const cluster = clusters?.find((c) => c.id === clusterId);
+  /** No model picked yet → the card shows "$--" placeholders instead of prices. */
+  const activeTiers = model ? (cluster?.tiers ?? []) : tiers.map((t) => ({ ...t, cents: -1 }));
 
   return (
     <main style={{ maxWidth: 860, margin: "0 auto", padding: "40px 20px" }}>
@@ -86,6 +105,7 @@ export default function PortalClient({
           ) : (
             <button type="button" className="btn btn-chat" disabled title="No credits — buy time below">Chat</button>
           )}
+          {isAdmin && <a className="btn" href="/admin">Models</a>}
           <button type="button" className="btn" onClick={() => void signOut({ callbackUrl: "/" })}>Sign out</button>
         </div>
       </div>
@@ -98,20 +118,39 @@ export default function PortalClient({
       </div>
 
       <div className="panel" style={{ padding: 20, marginBottom: 20 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12 }}>
+          <h2 style={{ margin: 0 }}>Buy time credits</h2>
+          <div ref={currencySlotRef} />
+        </div>
         {models && models.length > 0 && (
-          <div className="tier-field">
+          <div className="tier-field" style={{ marginBottom: 16 }}>
             <div className="muted field-label">Model to run</div>
             <select
               id="model-select"
               className="input"
               value={modelId}
               onChange={(e) => {
-                setModelId(e.target.value);
+                const id = e.target.value;
+                setModelId(id);
                 setClusterId(""); // a model change invalidates the cluster pick
+                setClusters(null);
+                setClustersError("");
+                if (!id) {
+                  setClustersLoading(false);
+                  return;
+                }
+                // Clusters are filtered by the model's parameters and priced
+                // from the live vast.ai market — the slow call the spinner covers.
+                setClustersLoading(true);
+                fetch(`/api/gpu/clusters?model=${encodeURIComponent(id)}`)
+                  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+                  .then((b: { clusters?: PortalCluster[] }) => setClusters(b.clusters ?? []))
+                  .catch(() => setClustersError("Could not load GPU clusters — pick the model again to retry."))
+                  .finally(() => setClustersLoading(false));
               }}
               aria-label="Model to run"
             >
-              <option value="">Shared pod (classic pricing)</option>
+              <option value="">Select a model…</option>
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -125,6 +164,14 @@ export default function PortalClient({
             <div className="muted field-label">
               GPU clusters able to run this model — select one to price the time blocks
             </div>
+            {clustersLoading ? (
+              <div className="muted" role="status" style={{ display: "flex", alignItems: "center", gap: 8, padding: "14px 0" }}>
+                <span className="spinner" aria-hidden="true" />
+                Calculating GPU clusters and live vast.ai prices…
+              </div>
+            ) : clustersError ? (
+              <div className="error" style={{ marginTop: 8 }}>{clustersError}</div>
+            ) : (
             <table className="purchases" style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr className="muted" style={{ textAlign: "left" }}>
@@ -137,7 +184,7 @@ export default function PortalClient({
                 </tr>
               </thead>
               <tbody>
-                {model.clusters.map((c) => {
+                {(clusters ?? []).map((c) => {
                   const selected = c.id === clusterId;
                   return (
                     <tr
@@ -161,8 +208,18 @@ export default function PortalClient({
                     </tr>
                   );
                 })}
+                {/* The selected cluster's time blocks render into this row
+                    (the purchase card portals them) instead of below the table. */}
+                {cluster && (
+                  <tr>
+                    <td colSpan={6} style={{ padding: "8px" }}>
+                      <div ref={tiersSlotRef} className="tier-grid" />
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
+            )}
             <div className="muted" style={{ marginTop: 6 }}>
               {cluster
                 ? `Pricing ${cluster.gpuName} × ${cluster.numGpus} at $${cluster.rateHrUsd.toFixed(2)}/h (GPU cost + 20%). Credits land on that cluster's pack — start the instance in Chat → My GPU.`
@@ -174,6 +231,8 @@ export default function PortalClient({
           tiers={activeTiers}
           coins={coins}
           clusterId={cluster?.id}
+          currencySlot={currencySlot}
+          tiersSlot={model ? tiersSlot : null}
           onBalanceUpdate={setBalance}
         />
       </div>

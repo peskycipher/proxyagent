@@ -78,6 +78,8 @@ export default function PurchaseCard({
   clusterId,
   /** When set, the currency select renders into this element instead of inline. */
   currencySlot,
+  /** When set, the time blocks render into this element (the selected table row). */
+  tiersSlot,
 }: {
   tiers: Tier[];
   coins: string[];
@@ -87,6 +89,9 @@ export default function PurchaseCard({
   clusterId?: string;
   /** Host element for the currency select (e.g. the card heading's top-right). */
   currencySlot?: HTMLElement | null;
+  /** Host element for the time-block buttons (e.g. the selected cluster row).
+   *  Falls back to the card's own tier grid when unset. */
+  tiersSlot?: HTMLElement | null;
 }) {
   const router = useRouter();
   const [selectedHours, setSelectedHours] = useState<number>(tiers[0]?.hours ?? 1);
@@ -178,6 +183,26 @@ export default function PurchaseCard({
 
   const selectedTier = useMemo(() => tiers.find((t) => t.hours === selectedHours), [tiers, selectedHours]);
 
+  /** The time-block buttons. Rendered into tiersSlot when the caller provides
+   *  one (the selected cluster's table row), in the card's own grid otherwise. */
+  const tierButtons = tiers.map((t) => {
+    const selected = selectedHours === t.hours;
+    return (
+      <button
+        key={t.hours}
+        type="button"
+        aria-pressed={selected}
+        onClick={() => setSelectedHours(t.hours)}
+        className={`tier-btn${selected ? " selected" : ""}`}
+      >
+        <span>
+          {t.hours}h {t.discount > 0 && <span className="muted">({Math.round((1 - t.discount) * 100)}% of base)</span>}
+        </span>
+        <span style={{ fontWeight: 600 }}>{t.cents < 0 ? "$--" : fmtPrice(t.cents)}</span>
+      </button>
+    );
+  });
+
   /** Price in the selected display currency; USD fallback while loading/unavailable. */
   function fmtPrice(cents: number): string {
     if (currency === "USD" || rate === null) return `$${(cents / 100).toFixed(2)}`;
@@ -261,25 +286,11 @@ export default function PurchaseCard({
 
   return (
     <div>
-      <div className="tier-grid">
-        {tiers.map((t) => {
-          const selected = selectedHours === t.hours;
-          return (
-            <button
-              key={t.hours}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => setSelectedHours(t.hours)}
-              className={`tier-btn${selected ? " selected" : ""}`}
-            >
-              <span>
-                {t.hours}h {t.discount > 0 && <span className="muted">({Math.round((1 - t.discount) * 100)}% of base)</span>}
-              </span>
-              <span style={{ fontWeight: 600 }}>{fmtPrice(t.cents)}</span>
-            </button>
-          );
-        })}
-      </div>
+      {tiersSlot ? (
+        createPortal(tierButtons, tiersSlot)
+      ) : (
+        <div className="tier-grid">{tierButtons}</div>
+      )}
       {CURRENCIES.length > 0 &&
         (currencySlot ? (
           createPortal(currencySelect, currencySlot)
@@ -318,8 +329,12 @@ export default function PurchaseCard({
         </div>
       )}
       {selectedTier && (
-        <button type="button" className="btn btn-primary btn-block tier-buy" onClick={buy} disabled={busy || coins.length === 0}>
-          {busy ? "Creating…" : `Buy ${selectedHours}h — $${(selectedTier.cents / 100).toFixed(2)} in ${coinLabel(coin)}`}
+        <button type="button" className="btn btn-primary btn-block tier-buy" onClick={buy} disabled={busy || coins.length === 0 || selectedTier.cents < 0}>
+          {busy
+            ? "Creating…"
+            : selectedTier.cents < 0
+              ? "Select a model and GPU cluster first"
+              : `Buy ${selectedHours}h — $${(selectedTier.cents / 100).toFixed(2)} in ${coinLabel(coin)}`}
         </button>
       )}
       {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}

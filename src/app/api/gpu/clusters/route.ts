@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { CLUSTERS, SELL_MARKUP, rateUsdCents } from "@/lib/gpu/catalog";
+import { CLUSTERS, packUsdCentsFromRate } from "@/lib/gpu/catalog";
 import { TIERS } from "@/lib/pricing";
-import { liveOfferPrice } from "@/lib/gpu/provision";
+import { liveRateCents } from "@/lib/gpu/provision";
 import { clustersForModel, offeredModel } from "@/lib/offered-models";
 
 /**
@@ -25,10 +25,9 @@ export async function GET(req: Request) {
 
   const clusters = await Promise.all(
     clustersForModel(model).map(async (c) => {
-      const live = await liveOfferPrice(c.id).catch(() => null);
-      // Sell rate: live rent + margin when the market has an offer, else the
-      // catalog estimate (already marked up by rateUsdCents).
-      const rateCents = live === null ? rateUsdCents(c.id) : Math.round(live * 100 * SELL_MARKUP);
+      // One rate source with the purchase charge (liveRateCents), so the
+      // price shown is the price paid.
+      const rate = await liveRateCents(c.id);
       return {
         id: c.id,
         gpuName: c.gpuName,
@@ -38,13 +37,13 @@ export async function GET(req: Request) {
         hostRamGb: c.hostRamGb,
         estTokS: c.estTokS,
         note: c.note,
-        rateHrUsd: rateCents / 100,
+        rateHrUsd: rate.cents / 100,
         /** True when the rate came from the catalog estimate, not a live offer. */
-        estimated: live === null,
+        estimated: rate.estimated,
         tiers: TIERS.map((t) => ({
           hours: t.hours,
           discount: t.discount,
-          cents: Math.floor((rateCents * t.hours * (10000 - Math.round(t.discount * 10000)) + 5000) / 10000),
+          cents: packUsdCentsFromRate(rate.cents, t.hours),
         })),
       };
     }),

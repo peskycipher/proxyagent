@@ -469,3 +469,15 @@ html[data-theme="light"] .chat-row.active { background: #e4e4e7; }
   .amount-row .amount-value { justify-content: flex-start; }
   .purchases td { padding: 4px 8px 4px 0; font-size: 13px; }
 }
+
+/* Inline loading indicator (portal GPU-cluster calculation). */
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent, currentColor);
+  border-radius: 50%;
+  display: inline-block;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }

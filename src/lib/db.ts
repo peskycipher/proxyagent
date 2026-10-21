@@ -171,6 +171,9 @@ const MIGRATIONS = [
   // Per-GPU credit packs: purchases carry the cluster they price against,
   // seconds land in gpu_balances instead of the shared users.balance_seconds.
   "ALTER TABLE purchases ADD COLUMN cluster_id TEXT",
+  // The My GPU model the buyer selected: auto-rent serves this model
+  // (falling back to the cluster default when unset) after confirmation.
+  "ALTER TABLE purchases ADD COLUMN model_id TEXT",
   // Which offered model the rental serves (an admin-added repo, not just the built-in).
   "ALTER TABLE user_pods ADD COLUMN model_id TEXT",
   // Account role. New rows get 'standard' from the column default; the seed
@@ -248,7 +251,8 @@ CREATE TABLE IF NOT EXISTS purchases (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','expired','underpaid')),
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
-  nonce TEXT
+  nonce TEXT,
+  model_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS credit_txns (

@@ -1,5 +1,6 @@
 import { coinToUsd, getGatewayLogs, usdCentsFromConvertJson } from "@/lib/gateway";
 import { confirmPurchase, expirePurchase, getPurchase } from "@/lib/purchases";
+import { fireAutoRent } from "@/lib/gpu/autorent";
 
 /**
  * Webhook-loss reconciliation (CryptAPI docs recommend the logs endpoint as a
@@ -81,7 +82,14 @@ export async function reconcilePurchase(purchaseId: string): Promise<ReconcileRe
       if (usd !== null) receivedUsdCents = Math.round(usd * 100);
     }
     await confirmPurchase(purchase.id, uuid ?? `reconcile:${latest.txidIn}`, receivedUsdCents);
-    return receivedUsdCents !== undefined && (await getPurchase(purchaseId))?.status === "underpaid"
+    // A lost webhook that settles here credits normally; if a cluster pack
+    // was just confirmed (credited branch), auto-rent fires the same way.
+    const settled = await getPurchase(purchaseId);
+    if (settled?.status === "confirmed") {
+      // Fire-and-forget: rental failure is logged; the response still returns.
+      await fireAutoRent(purchase.user_id, purchase.id);
+    }
+    return receivedUsdCents !== undefined && settled?.status === "underpaid"
       ? "underpaid"
       : "confirmed";
   }

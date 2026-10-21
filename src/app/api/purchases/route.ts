@@ -14,6 +14,8 @@ const bodySchema = z.object({
   coin: z.string().regex(/^[a-z0-9_]+$/),
   /** Per-GPU credit pack cluster (shared-pod purchase when absent). */
   clusterId: z.string().regex(/^[a-z0-9]{3,32}$/).optional(),
+  /** The My GPU model selected in the My GPU modal — served by auto-rent. */
+  modelId: z.string().regex(/^[a-z0-9._-]{4,64}$/).optional(),
 });
 
 export async function POST(req: Request) {
@@ -21,7 +23,7 @@ export async function POST(req: Request) {
   if (!user) return unauthorized();
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid request" }, { status: 400 });
-  const { hours, coin, clusterId } = parsed.data;
+  const { hours, coin, clusterId, modelId } = parsed.data;
   if (clusterId && !clusterById(clusterId)) {
     return NextResponse.json({ error: "unknown cluster" }, { status: 400 });
   }
@@ -41,7 +43,7 @@ export async function POST(req: Request) {
   // purchase, store it with the order, and embed it in the callback URL — the
   // webhook handler rejects callbacks whose nonce doesn't match what we stored.
   const nonce = randomBytes(16).toString("hex");
-  const purchase = await createPurchase(user.id, hours, coin, nonce, clusterId);
+  const purchase = await createPurchase(user.id, hours, coin, nonce, clusterId, modelId);
 
   track("purchase.created", {
     "app.user.id": user.id,
@@ -50,6 +52,7 @@ export async function POST(req: Request) {
     "app.purchase.coin": coin,
     "app.purchase.usd_cents": purchase.amount_usd_cents,
     "app.purchase.cluster": clusterId ?? "shared",
+    "app.gpu.model": purchase.model_id ?? "cluster_default",
   });
 
   // Unique callback URL (CryptAPI treats it as the charge id) carrying our

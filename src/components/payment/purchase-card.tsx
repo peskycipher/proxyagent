@@ -24,9 +24,8 @@ export default function PurchaseCard({
   coins,
   onBalanceUpdate,
   clusterId,
-  /** When set, the currency select renders into this element instead of inline. */
+  modelId,
   currencySlot,
-  /** When set, the time blocks render into this element (the selected table row). */
   tiersSlot,
 }: {
   tiers: Tier[];
@@ -35,6 +34,9 @@ export default function PurchaseCard({
   onBalanceUpdate?: (seconds: number) => void;
   /** Set for per-GPU packs: prices/credits bind to that cluster (billing decision). */
   clusterId?: string;
+  /** The My GPU model selected for this cluster — recorded on the purchase so
+   *  auto-rent serves it (cluster default when unset). */
+  modelId?: string;
   /** Host element for the currency select (e.g. the card heading's top-right). */
   currencySlot?: HTMLElement | null;
   /** Host element for the time-block buttons (e.g. the selected cluster row).
@@ -138,7 +140,12 @@ export default function PurchaseCard({
     const res = await fetch("/api/purchases", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ hours: selectedHours, coin, ...(clusterId ? { clusterId } : {}) }),
+      body: JSON.stringify({
+        hours: selectedHours,
+        coin,
+        ...(clusterId ? { clusterId } : {}),
+        ...(clusterId && modelId ? { modelId } : {}),
+      }),
     });
     const body = await res.json();
     setBusy(false);

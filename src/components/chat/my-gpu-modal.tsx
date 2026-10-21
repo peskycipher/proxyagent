@@ -231,6 +231,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       tiers={cluster.packs.map((p) => ({ hours: p.hours, discount: p.discount, cents: p.usdCents }))}
                       coins={opts.coins}
                       clusterId={cluster.id}
+                      modelId={modelId || undefined}
                       onBalanceUpdate={() => void refresh()}
                     />
                   </div>

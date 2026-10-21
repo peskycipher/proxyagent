@@ -72,6 +72,16 @@ describe("pickBestOffer", () => {
     ]);
     expect(best?.id).toBe(8);
   });
+
+  it("ranks on dphTotal — the field vast actually returns — over the legacy fallback", () => {
+    const best = pickBestOffer([
+      // Higher price only visible via dphTotal; the fallback fields are unset
+      // so an old ranking on priceDolhr alone would tie and pick the lower id.
+      { id: 30, rentable: true, reliability2: 0.99, dphTotal: 2.5 },
+      { id: 10, rentable: true, reliability2: 0.99, dphTotal: 1.8 },
+    ]);
+    expect(best?.id).toBe(10);
+  });
 });
 
 describe("clusterById", () => {

@@ -60,13 +60,16 @@ async function vast(path: string, method: string, body?: unknown): Promise<unkno
 }
 
 /**
- * Rentable offers for a cluster, cached per process.
+ * Rentable offers for a cluster, cached PER ISOLATE.
  *
  * The vast console API allows roughly one request per second PER ACCOUNT,
  * and it is shared by live pricing (portal + modal), pickBestOffer, and the
  * reconciles. Twelve parallel searches from one model select would throttle
- * the whole account, so offers are cached: 60s of staleness is fine for
- * prices, and a rental start re-validates its offer at create time anyway.
+ * the whole account, so offers are cached — but this Map lives in one
+ * isolate's memory: the cap (MAX_CONCURRENT) and the 60s TTL bound ONE
+ * isolate. N concurrent isolates still make N× the calls; account-wide
+ * rate control would need a Durable Object. At this service's load that is
+ * a real improvement (12 → 2 searches per select), not a guarantee.
  */
 const OFFER_TTL_MS = 60_000;
 const MAX_CONCURRENT = 2;

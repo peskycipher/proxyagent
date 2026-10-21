@@ -249,7 +249,7 @@ async function destroyQuietly(userId: string, row: GpuPodRow, reason: string): P
       logger.error(`gpu destroy (${reason}) failed`, { userId, error: (e as Error).message });
     }
   }
-  await putPodRow(userId, { state: "off", instance_id: null, endpoint: null, api_key: null, billed_upto: null });
+  await putPodRow(userId, { state: "off", instance_id: null, endpoint: null, api_key: null, model_id: null, billed_upto: null });
   track("gpu.instance_destroyed", {
     "app.user.id": userId,
     "app.gpu.reason": reason,

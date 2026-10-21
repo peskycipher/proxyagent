@@ -15,8 +15,6 @@ runpod-api-inventory.md
 # Cloudflare/Vercel deploy state
 .vercel/
 
-# graft's local graph cache — regenerable, not committed (run `graft build`).
-/graft/
 .open-next/
 .wrangler/
 AGENTS.md

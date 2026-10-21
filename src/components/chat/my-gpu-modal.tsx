@@ -12,7 +12,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import PurchaseCard, { fmt } from "@/components/payment/purchase-card";
+import PurchaseCard from "@/components/payment/purchase-card";
+import { fmt } from "@/lib/payment-display";
 
 interface Pack {
   hours: number;

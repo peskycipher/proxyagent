@@ -11,7 +11,7 @@ import ProfilePanel from "@/components/chat/profile-panel";
 import ProfileSettingsModal from "@/components/chat/profile-settings-modal";
 import type { ChatSummary, Message } from "@/components/chat/types";
 import { LOW_BALANCE_SECONDS } from "@/components/chat/types";
-import type { Tier } from "@/components/payment/purchase-card";
+import type { Tier } from "@/lib/payment-display";
 import { jsonSafe } from "@/lib/error-body";
 import type { BackendEvent } from "@/lib/vast-events";
 

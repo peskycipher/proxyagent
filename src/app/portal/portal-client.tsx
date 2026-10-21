@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { signOut } from "next-auth/react";
-import PurchaseCard, { fmt, type Tier } from "@/components/payment/purchase-card";
+import PurchaseCard from "@/components/payment/purchase-card";
+import { coinLabel, fmt, type Tier } from "@/lib/payment-display";
 import { CLUSTERS } from "@/lib/gpu/catalog";
 
 interface PastPurchase {
@@ -40,11 +41,6 @@ export interface PortalCluster {
 export interface PortalModel {
   id: string;
   name: string;
-}
-
-/** Coin id -> display label: "trc20_usdt" -> "TRC20 USDT", "btc" -> "BTC". */
-function coinLabel(coin: string): string {
-  return coin.replace(/_/g, " ").toUpperCase();
 }
 
 export default function PortalClient({

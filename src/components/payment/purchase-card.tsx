@@ -5,12 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { iconFor } from "@/lib/coin-icons";
 import { iconUrl } from "@/lib/icon-url";
-
-export interface Tier {
-  hours: number;
-  discount: number;
-  cents: number;
-}
+import { coinLabel, fmt, type Tier } from "@/lib/payment-display";
 
 interface ActivePurchase {
   purchaseId: string;
@@ -41,27 +36,6 @@ const CURRENCIES = [
 function flagSrc(code: string): string {
   const flag = CURRENCIES.find((c) => c.code === code)?.flag ?? "xx";
   return `https://flagcdn.com/w40/${flag}.png`;
-}
-
-export function fmt(seconds: number): string {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  const d = Math.floor(h / 24);
-  if (d >= 365) {
-    const rem = d % 365;
-    return `${Math.floor(d / 365)}y ${Math.floor(rem / 30)}mo ${rem % 30}d ${h % 24}h ${m}m ${s}s`;
-  }
-  if (d >= 30) return `${Math.floor(d / 30)}mo ${d % 30}d ${h % 24}h ${m}m ${s}s`;
-  if (h >= 24) return `${d}d ${h % 24}h ${m}m ${s}s`;
-  if (h > 0) return `${h}h ${m}m ${s}s`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
-}
-
-/** Coin id -> display label: "trc20_usdt" -> "TRC20 USDT", "btc" -> "BTC". */
-function coinLabel(coin: string): string {
-  return coin.replace(/_/g, " ").toUpperCase();
 }
 
 /**

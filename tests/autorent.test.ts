@@ -15,6 +15,7 @@ const TMP = path.join(process.cwd(), "data", "test-autorent.db");
 // dynamic imports still see the active fakes.
 const fakeStart = vi.fn<() => Promise<unknown>>();
 const fakeRentals = { enabled: true };
+const storeState = { failRead: false };
 
 vi.mock("@/lib/gpu/control", () => ({
   gpuControl: {
@@ -24,6 +25,19 @@ vi.mock("@/lib/gpu/control", () => ({
     touch: vi.fn(),
   },
 }));
+
+vi.mock("@/lib/gpu/store", async (importOriginal) => {
+  // Partial mock: pod rows stay real; the read is failable to cover the
+  // post-confirmation containment (a D1 failure must not throw upward).
+  const actual = await importOriginal<typeof import("@/lib/gpu/store")>();
+  return {
+    ...actual,
+    getPodRow: async (...args: Parameters<typeof actual.getPodRow>) => {
+      if (storeState.failRead) throw new Error("D1 unavailable");
+      return actual.getPodRow(...args);
+    },
+  };
+});
 
 vi.mock("@/lib/gpu/provision", async (importOriginal) => {
   // Partial mock: createPurchase's live pricing must stay real; only the
@@ -49,6 +63,7 @@ afterEach(() => {
   delete process.env.APP_DB_PATH;
   fakeStart.mockReset();
   fakeRentals.enabled = true;
+  storeState.failRead = false;
 });
 
 describe("maybeAutoRent", () => {
@@ -117,6 +132,15 @@ describe("maybeAutoRent", () => {
     fakeStart.mockResolvedValue({ ok: false, error: "no rentable offers for rtx4090x4" });
     await expect(m.maybeAutoRent(p)).resolves.toBeUndefined();
   });
+
+  it("a pod-row read failure does not throw and does not start (unknown state)", async () => {
+    const m = await fresh();
+    const uid = await m.users.createUser("h@example.com", "password123");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "mymodel");
+    storeState.failRead = true;
+    await expect(m.maybeAutoRent(p)).resolves.toBeUndefined();
+    expect(fakeStart).not.toHaveBeenCalled();
+  });
 });
 
 describe("fireAutoRent", () => {
@@ -132,6 +156,15 @@ describe("fireAutoRent", () => {
   it("unknown purchase id is a no-op", async () => {
     const m = await fresh();
     await expect(m.fireAutoRent("u0", "pur_missing")).resolves.toBeUndefined();
+    expect(fakeStart).not.toHaveBeenCalled();
+  });
+
+  it("a purchase re-read failure does not throw through the caller", async () => {
+    const m = await fresh();
+    const uid = await m.users.createUser("i@example.com", "password123");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4");
+    await (await m.getDb()).run("DROP TABLE purchases");
+    await expect(m.fireAutoRent(uid, p.id)).resolves.toBeUndefined();
     expect(fakeStart).not.toHaveBeenCalled();
   });
 });

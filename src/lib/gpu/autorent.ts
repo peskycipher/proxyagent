@@ -5,13 +5,14 @@
  * Design (slice OPR.99.0.2.1, seam map in the queue row):
  * - Fired ONLY on the confirmPurchase `credited === true` branch, from both
  *   confirmation paths (gateway webhook + reconcile) — the status='pending'
- *   flip makes that fire exactly once per purchase, so retries and concurrent
- *   deliveries cannot double-rent.
+ *   flip makes that branch fire exactly once per purchase, and any OTHER
+ *   trigger condition (e.g. a re-read status) would also match a racing
+ *   loser of the flip. The actor serializes DO-internal work only: it does
+ *   NOT make the vast-API/D1 awaits mutually exclusive across concurrent
+ *   starts, whose dedupe comes from startGpuPod's own row checks.
  * - The seconds credit still happens in confirmPurchase's own D1 batch; this
  *   hook only consumes the balance (startGpuPod's balance>0 gate), so the
  *   "credit once" invariant is untouched.
- * - The rental goes through gpuControl.start so the per-user UserPodController
- *   actor serializes it and arms the 30s billing alarm.
  * - Best effort by contract: payment is already credited, so a vast failure
  *   (no rentable offers, create error) leaves the seconds banked for the
  *   manual Start button; nothing here must fail the webhook response.
@@ -36,7 +37,28 @@ export async function maybeAutoRent(purchase: PurchaseRow): Promise<void> {
   // statuses (underpaid/expired) never reach the credited branch that calls this.
   if (!gpuRentalsEnabled()) return;
 
-  const row = await getPodRow(purchase.user_id);
+  let row: Awaited<ReturnType<typeof getPodRow>> = undefined;
+  try {
+    row = await getPodRow(purchase.user_id);
+  } catch (e) {
+    // Post-confirmation work must never reject through the caller (inline
+    // webhook path): a D1 read failure only means the cross-cluster check
+    // could not run, so the safe direction is skipping the start (never
+    // destroy a rental in unknown state) and leaving the seconds banked.
+    logger.error("gpu autorent: pod-state check failed — leaving purchase as-is", {
+      userId: purchase.user_id,
+      clusterId: purchase.cluster_id,
+      purchaseId: purchase.id,
+      error: (e as Error).message,
+    });
+    track("gpu.autorent_failed", {
+      "app.user.id": purchase.user_id,
+      "app.gpu.cluster": purchase.cluster_id,
+      "app.purchase.id": purchase.id,
+      "app.gpu.reason": (e as Error).message.slice(0, 120),
+    });
+    return;
+  }
   if (row && row.state !== "off" && row.cluster_id !== purchase.cluster_id) {
     track("gpu.autorent_skipped", {
       "app.user.id": purchase.user_id,
@@ -82,7 +104,24 @@ export async function maybeAutoRent(purchase: PurchaseRow): Promise<void> {
  */
 export async function fireAutoRent(userId: string, purchaseId: string): Promise<void> {
   const { getPurchase } = await import("@/lib/purchases");
-  const purchase = await getPurchase(purchaseId);
+  let purchase;
+  try {
+    purchase = await getPurchase(purchaseId);
+  } catch (e) {
+    // Same containment as maybeAutoRent: this runs on a confirmed purchase in
+    // the webhook response path — a read failure must not reject the caller.
+    logger.error("gpu autorent: purchase re-read failed after confirmation", {
+      userId,
+      purchaseId,
+      error: (e as Error).message,
+    });
+    track("gpu.autorent_failed", {
+      "app.user.id": userId,
+      "app.purchase.id": purchaseId,
+      "app.gpu.reason": (e as Error).message.slice(0, 120),
+    });
+    return;
+  }
   if (!purchase) return;
   const work = maybeAutoRent(purchase);
   try {

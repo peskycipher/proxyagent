@@ -7,9 +7,11 @@
  *   confirmation paths (gateway webhook + reconcile) — the status='pending'
  *   flip makes that branch fire exactly once per purchase, and any OTHER
  *   trigger condition (e.g. a re-read status) would also match a racing
- *   loser of the flip. The actor serializes DO-internal work only: it does
- *   NOT make the vast-API/D1 awaits mutually exclusive across concurrent
- *   starts, whose dedupe comes from startGpuPod's own row checks.
+ *   loser of the flip. Instance creation itself is serialized by the
+ *   per-user D1 start lease in startGpuPod: the DO actor serializes its own
+ *   input processing but does NOT make vast-API/D1 awaits mutually
+ *   exclusive, so two distinct purchases confirming concurrently would
+ *   otherwise both observe an off pod and both create (gpu/store.ts).
  * - The seconds credit still happens in confirmPurchase's own D1 batch; this
  *   hook only consumes the balance (startGpuPod's balance>0 gate), so the
  *   "credit once" invariant is untouched.

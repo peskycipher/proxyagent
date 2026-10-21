@@ -146,3 +146,39 @@ export async function touchPodActivity(userId: string): Promise<void> {
     userId,
   );
 }
+
+// ------------------------------------------------------- gpu start leases --
+
+/**
+ * Per-user reservation around instance creation. This is the serialization
+ * point that the Durable Object is not: DO input events overlap at awaits,
+ * so two racing starts can both observe an off row. The winner of the lease
+ * creates; the loser throws and leaves its credits banked. Self-expiring so
+ * a crashed holder cannot wedge future starts; the holder releases on every
+ * path that returns.
+ */
+export const GPU_START_LEASE_TTL_MS = 90_000;
+
+/** Returns the lease token when acquired, null when a live lease is held. */
+export async function acquireStartLease(userId: string): Promise<string | null> {
+  const token = newId("lease");
+  const res = await (await getDb()).run(
+    `INSERT INTO gpu_start_leases (user_id, lease_id, expires_at) VALUES (?,?,?)
+     ON CONFLICT(user_id) DO UPDATE SET lease_id = excluded.lease_id, expires_at = excluded.expires_at
+     WHERE gpu_start_leases.expires_at <= ?`,
+    userId,
+    token,
+    Date.now() + GPU_START_LEASE_TTL_MS,
+    Date.now(),
+  );
+  return (res.changes ?? 0) > 0 ? token : null;
+}
+
+/** Token-guarded release: a stale holder cannot steal a re-leased slot. */
+export async function releaseStartLease(userId: string, token: string): Promise<void> {
+  await (await getDb()).run(
+    "DELETE FROM gpu_start_leases WHERE user_id = ? AND lease_id = ?",
+    userId,
+    token,
+  );
+}

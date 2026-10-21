@@ -28,6 +28,8 @@ import {
 import { offeredModel } from "@/lib/offered-models";
 import {
   debitGpu,
+  acquireStartLease,
+  releaseStartLease,
   getPodRow,
   gpuBalance,
   putPodRow,
@@ -67,38 +69,53 @@ export async function startGpuPod(
   if (await gpuBalance(userId, clusterId) <= 0) {
     throw new GpuStartError(`no GPU credits for ${clusterId} — buy a pack first`);
   }
-  if (row && row.state !== "off") {
-    await destroyQuietly(userId, row, "cluster-switch");
+  // Serialize instance creation per user (see gpu/store.ts for why the D1
+  // lease and not the DO): the winner creates, the loser throws — its pack
+  // seconds are already banked and nothing tracked is destroyed.
+  const lease = await acquireStartLease(userId);
+  if (!lease) {
+    throw new GpuStartError("another start is in progress for this user — retry in a moment");
   }
-
-  const apiKey = crypto.randomUUID().replaceAll('-', "");
-  // The served model is the one the user picked (falls back to a cluster
-  // match, then the built-in): an admin-added model deploys its own HF
-  // repo and serves its own name.
-  const model = modelId ? await offeredModel(modelId) : (await listOfferedModelsForCluster(clusterId))?.[0];
-  let instanceId: number;
   try {
-    instanceId = await createInstance(clusterId, apiKey, userId, {
-      hfRepo: model?.hfRepo ?? null,
-      modelName: model?.name ?? null,
-      modelFiles: model?.hfRepo ? await weightFiles(model.hfRepo) : [],
+    // Re-check under the lease: the previous holder may have written its row
+    // in the window since our pre-lease read.
+    const rowNow = await getPodRow(userId);
+    if (rowNow && rowNow.state !== "off") {
+      if (rowNow.cluster_id === clusterId) return statusFromRow(rowNow);
+      await destroyQuietly(userId, rowNow, "cluster-switch");
+    }
+
+    const apiKey = crypto.randomUUID().replaceAll('-', "");
+    // The served model is the one the user picked (falls back to a cluster
+    // match, then the built-in): an admin-added model deploys its own HF
+    // repo and serves its own name.
+    const model = modelId ? await offeredModel(modelId) : (await listOfferedModelsForCluster(clusterId))?.[0];
+    let instanceId: number;
+    try {
+      instanceId = await createInstance(clusterId, apiKey, userId, {
+        hfRepo: model?.hfRepo ?? null,
+        modelName: model?.name ?? null,
+        modelFiles: model?.hfRepo ? await weightFiles(model.hfRepo) : [],
+      });
+    } catch (e) {
+      logger.error("gpu start: createInstance failed", { userId, clusterId, error: (e as Error).message });
+      throw new GpuStartError(`could not rent an instance right now: ${(e as Error).message}`);
+    }
+    await putPodRow(userId, {
+      cluster_id: clusterId,
+      instance_id: instanceId,
+      state: "starting",
+      endpoint: null,
+      api_key: apiKey,
+      model_id: model?.id ?? null,
+      billed_upto: Date.now(), // rental clock starts here (see reconcile)
+      last_activity_at: Date.now(),
     });
-  } catch (e) {
-    logger.error("gpu start: createInstance failed", { userId, clusterId, error: (e as Error).message });
-    throw new GpuStartError(`could not rent an instance right now: ${(e as Error).message}`);
+    track("gpu.instance_created", { "app.user.id": userId, "app.gpu.cluster": clusterId, "app.pod.id": String(instanceId) });
+    return statusFromRow(await getPodRow(userId));
+  } finally {
+    await releaseStartLease(userId, lease);
   }
-  await putPodRow(userId, {
-    cluster_id: clusterId,
-    instance_id: instanceId,
-    state: "starting",
-    endpoint: null,
-    api_key: apiKey,
-    model_id: model?.id ?? null,
-    billed_upto: Date.now(), // rental clock starts here (see reconcile)
-    last_activity_at: Date.now(),
-  });
-  track("gpu.instance_created", { "app.user.id": userId, "app.gpu.cluster": clusterId, "app.pod.id": String(instanceId) });
-  return statusFromRow(await getPodRow(userId));
 }
 
 /**

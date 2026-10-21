@@ -189,6 +189,9 @@ const MIGRATIONS = [
   "ALTER TABLE offered_models ADD COLUMN config TEXT",
   "CREATE TABLE IF NOT EXISTS gpu_balances (\n  user_id TEXT NOT NULL REFERENCES users(id),\n  cluster_id TEXT NOT NULL,\n  balance_seconds INTEGER NOT NULL DEFAULT 0 CHECK (balance_seconds >= 0),\n  PRIMARY KEY (user_id, cluster_id)\n)",
   "CREATE TABLE IF NOT EXISTS user_pods (\n  user_id TEXT PRIMARY KEY REFERENCES users(id),\n  cluster_id TEXT NOT NULL,\n  instance_id INTEGER,\n  state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off','starting','running')),\n  endpoint TEXT,\n  api_key TEXT,\n  billed_upto INTEGER,\n  last_activity_at INTEGER,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n)",
+  // Per-user start reservation: exactly one lifecycle.start creates at a time
+  // (two racing purchases both see the pod off; the loser must not create).
+  "CREATE TABLE IF NOT EXISTS gpu_start_leases (\n  user_id TEXT PRIMARY KEY REFERENCES users(id),\n  lease_id TEXT NOT NULL,\n  expires_at INTEGER NOT NULL\n)",
 ];
 
 function applyD1Migrations(d1: D1Like): Promise<unknown> {
@@ -327,6 +330,15 @@ CREATE TABLE IF NOT EXISTS user_pods (
   last_activity_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
+);
+
+-- Per-user start reservation (startGpuPod): one instance creation at a time
+-- while the pod row still reads off. The lease is self-expiring, so a crashed
+-- holder cannot wedge future starts.
+CREATE TABLE IF NOT EXISTS gpu_start_leases (
+  user_id TEXT PRIMARY KEY REFERENCES users(id),
+  lease_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
 );`;
 
 export function newId(prefix: string): string {

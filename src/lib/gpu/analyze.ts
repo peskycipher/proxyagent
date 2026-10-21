@@ -42,8 +42,6 @@ export interface ModelAnalysis {
   quants: string[];
   /** Weight file size per quant, GB. The weights field follows the selection. */
   weightsByQuant: Record<string, number>;
-  /** Weights of the recommended quant, GB. */
-  weightsGb: number | null;
   /** "reasoning" | "instruct" | "both" — which modes the card documents. */
   mode: "reasoning" | "instruct" | "both" | null;
   /** Thinking levels the card names (none/low/medium/high/xhigh, …). */
@@ -119,7 +117,7 @@ const REFERENCE_BANDWIDTH_GBPS = 1008;
 // --------------------------------------------------------------- analysis ---
 
 /** Pull the author's recommended settings out of a model-card README. */
-export function analyzeReadme(repo: string, readme: string, weightsGb: number | null): ModelAnalysis {
+export function analyzeReadme(repo: string, readme: string): ModelAnalysis {
   const notes: string[] = [];
   const sampler = extractSampler(readme);
   const quant = extractQuant(readme);
@@ -143,7 +141,6 @@ export function analyzeReadme(repo: string, readme: string, weightsGb: number | 
     quant,
     quants: quant ? [quant] : [],
     weightsByQuant: {},
-    weightsGb,
     mode,
     thinkingLevels,
     contextTokens: context,
@@ -359,7 +356,7 @@ export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
   const apiRes = await fetch(HF_API(repo), { signal: AbortSignal.timeout(20000) });
   const siblings = apiRes.ok ? ((await apiRes.json()) as { siblings?: HfSibling[] }).siblings ?? [] : [];
 
-  const analysis = analyzeReadme(repo, readme, null);
+  const analysis = analyzeReadme(repo, readme);
   const available = quantOptions(siblings);
   // The card's recommended quant leads; the rest follow so the select can
   // default to it while still offering every published option.
@@ -372,9 +369,6 @@ export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
     await weightsGb(repo, weightFiles(siblings, q)),
   ] as const));
   analysis.weightsByQuant = Object.fromEntries(sized.filter((e): e is [string, number] => e[1] !== null));
-  const weights = analysis.weightsByQuant[analysis.quant ?? ""] ?? null;
-  analysis.weightsGb = weights;
-
   // Architecture defaults match the Qwen3.8-Flash-Next card: 48 layers of
   // which 12 are sparse attention, 2 KV heads. A card that states its own
   // layer counts overrides these.
@@ -383,7 +377,7 @@ export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
   const kvLayers = layers ? Math.round(Number(layers[1]) / 4) : 12;
 
   const recommendations = recommendGpus({
-    weightsGb: weights ?? 84,
+    weightsGb: analysis.weightsByQuant[analysis.quant ?? ""] ?? 84,
     kvLayers,
     kvHeads: kvHeads ? Number(kvHeads[1]) : 2,
     activation: /expert/i.test(readme) ? SPARSE_ACTIVATION : 1,
@@ -391,7 +385,7 @@ export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
     // Size for the context the card actually states, not the target.
     contextTokens: analysis.contextTokens,
   });
-  if (weights === null) analysis.notes.push("Could not read GGUF file sizes; GPU fit assumes 84 GB.");
+  if (!analysis.weightsByQuant[analysis.quant ?? ""]) analysis.notes.push("Could not read GGUF file sizes; GPU fit assumes 84 GB.");
 
   return { analysis, recommendations };
 }

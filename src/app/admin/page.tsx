@@ -1,8 +1,7 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { getDb } from "@/lib/db";
-import { MODELS } from "@/lib/gpu/catalog";
-import { clusterChoices, listOfferedModels, type OfferedModel } from "@/lib/offered-models";
+import { listOfferedModels, type OfferedModel } from "@/lib/offered-models";
 import AdminClient from "./admin-client";
 
 export const dynamic = "force-dynamic";
@@ -22,10 +21,6 @@ export default async function AdminPage() {
 
   const models: OfferedModel[] = await listOfferedModels();
   return (
-    <AdminClient
-      models={models}
-      catalogModels={MODELS.map((m) => ({ id: m.id, name: m.name }))}
-      clusters={clusterChoices()}
-    />
+    <AdminClient models={models} />
   );
 }

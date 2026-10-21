@@ -14,7 +14,7 @@ Number of Attention Heads: 24 for Q and 2 for KV
 `;
 
 describe("analyzeReadme", () => {
-  const a = analyzeReadme("owner/repo", CARD, 83.9);
+  const a = analyzeReadme("owner/repo", CARD);
 
   it("pulls the sampler the card states", () => {
     expect(a.sampler).toMatchObject({
@@ -25,7 +25,6 @@ describe("analyzeReadme", () => {
   it("finds the recommended quant and both modes", () => {
     expect(a.quant).toBe("IQ3_S");
     expect(a.mode).toBe("both");
-    expect(a.weightsGb).toBe(83.9);
   });
 
   it("reads the context the card states", () => {

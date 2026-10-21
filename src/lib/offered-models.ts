@@ -178,8 +178,3 @@ export function clustersForModel(model: OfferedModel): GpuCluster[] {
   const needGb = weights + kvGb;
   return CLUSTERS.filter((c) => c.gpuRamGb * c.numGpus >= needGb);
 }
-
-/** Cluster choices the admin form offers (id + human label). */
-export function clusterChoices(): { id: string; label: string }[] {
-  return CLUSTERS.map((c) => ({ id: c.id, label: `${c.gpuName} × ${c.numGpus} (${c.note})` }));
-}

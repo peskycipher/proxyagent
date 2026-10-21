@@ -50,16 +50,10 @@ function analyzedFields(r: AnalysisResult, quant: string): Record<string, string
   };
 }
 
-interface Choice { id: string; name?: string; label?: string }
-
 export default function AdminClient({
   models,
-  catalogModels,
-  clusters,
 }: {
   models: OfferedModel[];
-  catalogModels: Choice[];
-  clusters: Choice[];
 }) {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -159,9 +153,7 @@ export default function AdminClient({
     router.refresh();
   }
 
-  const clusterLabel = (id: string) => clusters.find((c) => c.id === id)?.label ?? id;
-
-  /** The displayed fields as a run config: numbers parsed where they are. */
+    /** The displayed fields as a run config: numbers parsed where they are. */
   function configFromFields(): Record<string, string | number | undefined> {
     const num = (v: string | undefined) => (v && v.trim() !== "" ? Number(v) : undefined);
     const numK = (v: string | undefined) => {

@@ -14,7 +14,12 @@
  *
  * Everything else — CUDA 13.0 nvcc workaround, cublas .so symlinks, aria2
  * shard download, Strata setup, DavidAU sampler config, health wait — is the
- * production-proven original. Keep them in sync when the source changes.
+ * production-proven original. HF_REPO / MODEL_FILES / SERVED_NAME come from
+ * env (set by provision.ts per offered model); the rest is fixed.
+ *
+ * shortcut: single-repo Strata path — setup.py/quant/family flags and the
+ * served alias are only verified for the DavidAU Qwen3.8 IQ3_S GGUF. Upgrade
+ * when a second model family is actually offered for rental.
  */
 export const ONSTARTUP_SCRIPT = `#!/bin/bash
 # Strata for DavidAU IQ3_S on a vastai/llama-cpp instance.
@@ -61,17 +66,18 @@ fi
 pkill -f 'llama-server|llama-cli' || true
 sleep 1
 
-SERVED_NAME="Qwen3.8-Flash-Next Abliterated Uncensored Turbo Brilliance"
-BASE="https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF/resolve/main"
+# Per-model values are exported by the provisioner (provision.ts) from the
+# offered_models row; the defaults are the original DavidAU deployment.
+SERVED_NAME="\${MODEL_NAME:-Qwen3.8-Flash-Next Abliterated Uncensored Turbo Brilliance}"
+BASE="\${HF_REPO:+https://huggingface.co/\$HF_REPO/resolve/main}"
+BASE="\${BASE:-https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF/resolve/main}"
 mkdir -p /workspace/gguf /opt
 if [ ! -d /opt/Strata/.git ]; then
   git clone --depth 1 https://github.com/Niko1221/Strata.git /opt/Strata
 fi
 cd /opt/Strata
 
-for name in \\
-  Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf \\
-  Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf
+for name in \${MODEL_FILES:-Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf}
 do
   aria2c -x 16 -s 16 -c --file-allocation=none --auto-file-renaming=false \\
     -d /workspace/gguf -o "$name" "$BASE/$name"

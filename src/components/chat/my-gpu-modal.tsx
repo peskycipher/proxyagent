@@ -11,7 +11,7 @@
  * an abandoned rental cannot bleed credits.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import PurchaseCard, { fmt } from "@/components/payment/purchase-card";
 
 interface Pack {
@@ -27,14 +27,12 @@ interface Cluster {
   costHrUsd: number;
   estTokS: number;
   note: string;
-  sellRateUsdCentsHr: number;
   packs: Pack[];
 }
 interface ModelOpt {
   id: string;
   name: string;
-  contextWindow: number;
-  clusters: string[];
+  clusters: Cluster[];
 }
 interface Pod {
   state: "off" | "starting" | "running";
@@ -47,7 +45,6 @@ interface Pod {
 interface Options {
   enabled: boolean;
   models: ModelOpt[];
-  clusters: Cluster[];
   balances: Record<string, number>;
   pod: Pod;
   coins: string[];
@@ -75,10 +72,11 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
     setBalances(body.balances);
     setModelId((cur) => cur || body.models[0]?.id || "");
     setClusterId((cur) => {
-      if (cur && body.clusters.some((c) => c.id === cur)) return cur;
-      if (body.pod.clusterId && body.clusters.some((c) => c.id === body.pod.clusterId))
+      const all = body.models.flatMap((m) => m.clusters);
+      if (cur && all.some((c) => c.id === cur)) return cur;
+      if (body.pod.clusterId && all.some((c) => c.id === body.pod.clusterId))
         return body.pod.clusterId;
-      return body.models[0]?.clusters[0] ?? body.clusters[0]?.id ?? "";
+      return body.models[0]?.clusters[0]?.id ?? "";
     });
   }, []);
 
@@ -110,10 +108,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
   }, [onClose]);
 
   const model = opts?.models.find((m) => m.id === modelId);
-  const clusters = useMemo(
-    () => (opts ? opts.clusters.filter((c) => model?.clusters.includes(c.id)) : []),
-    [opts, model],
-  );
+  const clusters = model?.clusters ?? [];
   const cluster = clusters.find((c) => c.id === clusterId);
   const balance = balances[clusterId] ?? 0;
   const rentedHere = pod && pod.state !== "off" && pod.clusterId === clusterId;
@@ -124,7 +119,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
     const res = await fetch("/api/gpu/start", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ clusterId }),
+      body: JSON.stringify({ clusterId, modelId: modelId || undefined }),
     });
     const body = await res.json().catch(() => ({}));
     setBusy(false);
@@ -176,7 +171,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
               >
                 {opts.models.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} ({(m.contextWindow / 1024).toFixed(0)}K ctx)
+                    {m.name}
                   </option>
                 ))}
               </select>
@@ -208,7 +203,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       <span className="muted"> · {c.gpuRamGb * c.numGpus} GB VRAM</span>
                     </span>
                     <span style={{ flex: 1 }}>~{c.estTokS} tok/s</span>
-                    <span style={{ fontWeight: 600 }}>{usd(c.sellRateUsdCentsHr)}/h</span>
+                    <span style={{ fontWeight: 600 }}>{usd(c.costHrUsd)}/h</span>
                     <span className="muted" style={{ flex: 1 }}>{c.note}</span>
                   </button>
                 );
@@ -221,7 +216,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                   <div>
                     <strong>{cluster.gpuName} × {cluster.numGpus}</strong>{" "}
                     <span className="muted">
-                      — {usd(cluster.sellRateUsdCentsHr)}/h · paid time left: {fmt(balance)}
+                      — {usd(cluster.costHrUsd)}/h · paid time left: {fmt(balance)}
                     </span>
                   </div>
                   <button type="button" className="btn" onClick={() => setShowBuy((s) => !s)}>
@@ -275,7 +270,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                           ? "Renting…"
                           : balance < 1
                             ? "Buy time first"
-                            : `Start instance — ${usd(cluster.sellRateUsdCentsHr)}/h of paid time`}
+                            : `Start instance — ${usd(cluster.costHrUsd)}/h of paid time`}
                       </button>
                       <span className="muted">
                         One dedicated instance per account — starting a different cluster destroys the

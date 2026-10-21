@@ -25,6 +25,7 @@ import {
   getInstance,
   instanceHealthy,
 } from "./provision";
+import { offeredModel } from "@/lib/offered-models";
 import {
   debitGpu,
   getPodRow,
@@ -53,7 +54,11 @@ export class GpuStartError extends Error {}
  * Switching clusters while running destroys the current instance first
  * (one dedicated instance per user).
  */
-export async function startGpuPod(userId: string, clusterId: string): Promise<GpuStatus> {
+export async function startGpuPod(
+  userId: string,
+  clusterId: string,
+  modelId?: string,
+): Promise<GpuStatus> {
   if (!clusterById(clusterId)) throw new GpuStartError(`Unknown cluster: ${clusterId}`);
   const row = await getPodRow(userId);
   if (row && row.state !== "off" && row.cluster_id === clusterId) {
@@ -66,10 +71,18 @@ export async function startGpuPod(userId: string, clusterId: string): Promise<Gp
     await destroyQuietly(userId, row, "cluster-switch");
   }
 
-  const apiKey = crypto.randomUUID().replaceAll("-", "");
+  const apiKey = crypto.randomUUID().replaceAll('-', "");
+  // The served model is the one the user picked (falls back to a cluster
+  // match, then the built-in): an admin-added model deploys its own HF
+  // repo and serves its own name.
+  const model = modelId ? await offeredModel(modelId) : (await listOfferedModelsForCluster(clusterId))?.[0];
   let instanceId: number;
   try {
-    instanceId = await createInstance(clusterId, apiKey, userId);
+    instanceId = await createInstance(clusterId, apiKey, userId, {
+      hfRepo: model?.hfRepo ?? null,
+      modelName: model?.name ?? null,
+      modelFiles: model?.hfRepo ? await weightFiles(model.hfRepo) : [],
+    });
   } catch (e) {
     logger.error("gpu start: createInstance failed", { userId, clusterId, error: (e as Error).message });
     throw new GpuStartError(`could not rent an instance right now: ${(e as Error).message}`);
@@ -80,6 +93,7 @@ export async function startGpuPod(userId: string, clusterId: string): Promise<Gp
     state: "starting",
     endpoint: null,
     api_key: apiKey,
+    model_id: model?.id ?? null,
     billed_upto: Date.now(), // rental clock starts here (see reconcile)
     last_activity_at: Date.now(),
   });
@@ -188,13 +202,30 @@ export async function dedicatedTarget(userId: string): Promise<DedicatedTarget |
   if (!row || row.state !== "running" || !row.endpoint || !row.api_key) return null;
   const balanceSeconds = await gpuBalance(userId, row.cluster_id);
   if (balanceSeconds < 1) return null;
+  // The alias must match what the onstart script told Strata to serve —
+  // the model recorded at start, or the built-in when the row predates it.
+  const model = row.model_id ? await offeredModel(row.model_id) : null;
   return {
     base: `http://${row.endpoint}`,
     apiKey: row.api_key,
-    model: MODELS[0].name,
+    model: model?.name ?? MODELS[0].name,
     balanceSeconds,
     clusterId: row.cluster_id,
   };
+}
+
+/** The offered models rentable on this cluster (the built-in if none added). */
+async function listOfferedModelsForCluster(clusterId: string) {
+  const { listOfferedModels } = await import("@/lib/offered-models");
+  const all = await listOfferedModels();
+  const mine = all.filter((m) => m.clusterIds.includes(clusterId));
+  return mine.length ? mine : null;
+}
+
+/** GGUF filenames of a repo's recommended quant (for the onstart download). */
+async function weightFiles(hfRepo: string): Promise<string[]> {
+  const { weightFilesForRepo } = await import("./provision");
+  return weightFilesForRepo(hfRepo).catch(() => []); // no weights = default script
 }
 
 /** Rental underway (starting or running): presence/heartbeat owner shifts to the GPU. */

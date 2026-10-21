@@ -123,7 +123,9 @@ export function pickBestOffer(offers: readonly VastOffer[]): VastOffer | null {
   const usable = offers.filter((o) => o.rentable !== false);
   if (usable.length === 0) return null;
   return usable.reduce((best, o) => {
-    const rank = (x: VastOffer) => [-(x.reliability2 ?? 0), x.priceDolhr ?? Infinity, x.id];
+    // Rank on the live dph_total (priceDolhr is the legacy field name vast
+    // no longer returns); reliability first, then cheapest, then lowest id.
+    const rank = (x: VastOffer) => [-(x.reliability2 ?? 0), x.dphTotal ?? x.priceDolhr ?? Infinity, x.id];
     const a = rank(best);
     const b = rank(o);
     return b[0] < a[0] || (b[0] === a[0] && (b[1] < a[1] || (b[1] === a[1] && b[2] < a[2]))) ? o : best;

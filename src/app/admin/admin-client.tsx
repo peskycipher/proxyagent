@@ -164,7 +164,12 @@ export default function AdminClient({
   /** The displayed fields as a run config: numbers parsed where they are. */
   function configFromFields(): Record<string, string | number | undefined> {
     const num = (v: string | undefined) => (v && v.trim() !== "" ? Number(v) : undefined);
-    const numK = (v: string | undefined) => (v && v.trim() !== "" ? Number(v.replace(/K$/i, "")) * 1024 : undefined);
+    const numK = (v: string | undefined) => {
+      if (!v || v.trim() === "") return undefined;
+      // Scale only a real "K" suffix — a hand-typed raw count ("262144") is
+      // already tokens; multiplying would inflate it 1024×.
+      return /K$/i.test(v.trim()) ? Number(v.replace(/K$/i, "")) * 1024 : Number(v);
+    };
     return {
       quant: quant || undefined,
       mode: mode || undefined,

@@ -9,6 +9,9 @@ import {
 import { getDb, newId } from "@/lib/db";
 import { track } from "@/lib/telemetry";
 import { llamaBase } from "@/lib/vast";
+import { dedicatedTarget } from "@/lib/gpu/lifecycle";
+import { gpuControl } from "@/lib/gpu/control";
+import { touchModelActivity as gpuControlTouch_shared } from "@/lib/inference";
 
 /**
  * OpenAI-compatible proxy in front of llama-server for the mirrored llama.cpp
@@ -140,8 +143,16 @@ async function proxyBillingCompletion(
   userId: string,
   llamaPath: string,
 ): Promise<Response> {
+  // A running dedicated rental is the target and its gpu_balances the gate;
+  // its uptime is billed by the user-pod clock, so the stream debits nothing
+  // (same split as /api/chat). No rental → shared pod, stream meter bills.
+  const gpu = await dedicatedTarget(userId);
   // One stream per account + credit gate, shared with /api/chat.
-  const gate = await billedStreamGate("llamaproxy", userId);
+  const gate = await billedStreamGate(
+    "llamaproxy",
+    userId,
+    gpu ? gpu.balanceSeconds : undefined,
+  );
   if (gate instanceof Response) return gate;
   const balance = gate.balance;
 
@@ -182,6 +193,8 @@ async function proxyBillingCompletion(
     chatId,
     balance,
     debitRef: `llamaproxy:${chatId}`,
+    noDebit: !!gpu,
+    onHeartbeat: gpu ? () => gpuControl.touch(userId) : undefined,
   });
   const startedAt = Date.now();
   let assistantContent = "";
@@ -203,9 +216,17 @@ async function proxyBillingCompletion(
     });
   };
 
-  const upstream = await fetch(`${await llamaBase()}/${llamaPath}`, {
+  const base = gpu ? gpu.base : await llamaBase();
+  const headers = gpu
+    ? { "content-type": "application/json", authorization: `Bearer ${gpu.apiKey}` }
+    : await upstreamAuth({ "content-type": "application/json" });
+  if (gpu) {
+    rawBody.model = gpu.model; // must match the instance's served alias
+    gpuControl.touch(userId);
+  }
+  const upstream = await fetch(`${base}/${llamaPath}`, {
     method: "POST",
-    headers: await upstreamAuth({ "content-type": "application/json" }),
+    headers,
     body: JSON.stringify(rawBody),
     signal: bs.aborter.signal,
   });
@@ -226,7 +247,8 @@ async function proxyBillingCompletion(
   // /api/chat — but llama-server already accepted the stream. Warmup here is
   // a no-op confirmation (pod is up because the upstream responded); the pod
   // lifecycle lease is registered for the full request.
-  beginModelStream(userId);
+  if (!gpu) beginModelStream(userId);
+  else gpuControlTouch_shared();
 
   const decoder = new TextDecoder();
   const passthroughStream = new TransformStream<Uint8Array, Uint8Array>({

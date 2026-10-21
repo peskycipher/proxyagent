@@ -171,6 +171,8 @@ const MIGRATIONS = [
   // Per-GPU credit packs: purchases carry the cluster they price against,
   // seconds land in gpu_balances instead of the shared users.balance_seconds.
   "ALTER TABLE purchases ADD COLUMN cluster_id TEXT",
+  // Which offered model the rental serves (an admin-added repo, not just the built-in).
+  "ALTER TABLE user_pods ADD COLUMN model_id TEXT",
   // Account role. New rows get 'standard' from the column default; the seed
   // below pins the operator account to 'admin' (idempotent).
   "ALTER TABLE users ADD COLUMN account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin'))",
@@ -316,6 +318,7 @@ CREATE TABLE IF NOT EXISTS user_pods (
   state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off','starting','running')),
   endpoint TEXT,
   api_key TEXT,
+  model_id TEXT,
   billed_upto INTEGER,
   last_activity_at INTEGER,
   created_at INTEGER NOT NULL,

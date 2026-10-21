@@ -59,13 +59,44 @@ async function vast(path: string, method: string, body?: unknown): Promise<unkno
   }
 }
 
-/** Rentable offers for a cluster, best first (see catalog.pickBestOffer). */
+/**
+ * Rentable offers for a cluster, cached per process.
+ *
+ * The vast console API allows roughly one request per second PER ACCOUNT,
+ * and it is shared by live pricing (portal + modal), pickBestOffer, and the
+ * reconciles. Twelve parallel searches from one model select would throttle
+ * the whole account, so offers are cached: 60s of staleness is fine for
+ * prices, and a rental start re-validates its offer at create time anyway.
+ */
+const OFFER_TTL_MS = 60_000;
+const MAX_CONCURRENT = 2;
+const offersCache = new Map<string, { at: number; offers: VastOffer[] | Promise<VastOffer[]> }>();
+
 export async function searchOffers(clusterId: string): Promise<VastOffer[]> {
-  const body = (await vast("/bundles/", "POST", offerSearchBody(clusterId))) as {
-    offers?: Array<VastOffer & { dph_total?: number | null }>;
-  };
-  return (body.offers ?? []).map((o) => ({ ...o, dphTotal: o.dph_total ?? null }));
+  const hit = offersCache.get(clusterId);
+  if (hit && hit.offers instanceof Promise) return hit.offers;
+  if (hit && Date.now() - hit.at < OFFER_TTL_MS) return hit.offers as VastOffer[];
+
+  // Throttle and dedupe: at most MAX_CONCURRENT searches in flight; a
+  // concurrent caller for the same cluster awaits the same promise.
+  const p = (async () => {
+    while (inFlight >= MAX_CONCURRENT) await new Promise((r) => setTimeout(r, 250));
+    inFlight++;
+    try {
+      const body = (await vast("/bundles/", "POST", offerSearchBody(clusterId))) as {
+        offers?: Array<VastOffer & { dph_total?: number | null }>;
+      };
+      return (body.offers ?? []).map((o) => ({ ...o, dphTotal: o.dph_total ?? null }));
+    } finally {
+      inFlight--;
+    }
+  })();
+  offersCache.set(clusterId, { at: Date.now(), offers: p });
+  const offers = await p;
+  offersCache.set(clusterId, { at: Date.now(), offers });
+  return offers;
 }
+let inFlight = 0;
 
 /**
  * Live rent for a cluster: the cheapest rentable offer's dollars/hour
@@ -108,9 +139,28 @@ export interface InstanceInfo {
  * well as sent in env, because the create API's env map has been observed
  * empty in the CLI's own --curl output.
  */
-export async function createInstance(clusterId: string, apiKey: string, userId: string): Promise<number> {
+/**
+ * Create the instance renting the best offer for the cluster. Returns the
+ * instance (contract) id. The per-instance API_KEY guards the public
+ * ip:port endpoint — it is baked into the onstart script as an export as
+ * well as sent in env, because the create API's env map has been observed
+ * empty in the CLI's own --curl output.
+ *
+ * `hfRepo`/`modelName`/`modelFiles` come from the offered_models row so an
+ * admin-added model deploys ITS weights and serves ITS name. The shell
+ * script interpolates them into aria2c and Strata's --alias.
+ */
+export async function createInstance(
+  clusterId: string,
+  apiKey: string,
+  userId: string,
+  opts?: { hfRepo?: string | null; modelName?: string | null; modelFiles?: string[] },
+): Promise<number> {
   const best = pickBestOffer(await searchOffers(clusterId));
   if (!best) throw new VastProvisionError(`no rentable offers for ${clusterId}`, 404);
+  const perModel = opts?.hfRepo
+    ? `export HF_REPO=${JSON.stringify(opts.hfRepo)} MODEL_NAME=${JSON.stringify(opts.modelName ?? opts.hfRepo)} MODEL_FILES=${JSON.stringify((opts.modelFiles ?? []).join(" "))}\n`
+    : "";
   const res = (await vast(`/asks/${best.id}/`, "PUT", {
     client_id: "me",
     image: TEMPLATE_IMAGE,
@@ -119,7 +169,7 @@ export async function createInstance(clusterId: string, apiKey: string, userId: 
     disk: DISK_GB * 1.0,
     label: `proxyagent-${userId.slice(0, 24)}`,
     extra: null,
-    onstart: `export API_KEY=${JSON.stringify(apiKey)}\n${ONSTARTUP_SCRIPT}\n`,
+    onstart: `export API_KEY=${JSON.stringify(apiKey)}\n${perModel}${ONSTARTUP_SCRIPT}\n`,
     image_login: null,
     python_utf8: false,
     lang_utf8: false,
@@ -134,6 +184,25 @@ export async function createInstance(clusterId: string, apiKey: string, userId: 
   const id = res.new_contract ?? res.instance_id;
   if (!id) throw new VastProvisionError(`create failed: ${res.error ?? JSON.stringify(res).slice(0, 200)}`, 502);
   return id;
+}
+
+
+/**
+ * Filenames of a repo's GGUF weights (mmproj excluded), optionally narrowed
+ * to one quant. Used to build the onstart download list for admin-added
+ * models; empty on any lookup failure (the onstart script then falls back
+ * to its built-in defaults).
+ */
+export async function weightFilesForRepo(hfRepo: string, quant?: string | null): Promise<string[]> {
+  try {
+    const res = await fetch(`https://huggingface.co/api/models/${hfRepo}`, { signal: AbortSignal.timeout(20000) });
+    if (!res.ok) return [];
+    const body = (await res.json()) as { siblings?: Array<{ rfilename: string }> };
+    const { weightFiles } = await import("./analyze");
+    return weightFiles(body.siblings ?? [], quant ?? null);
+  } catch {
+    return [];
+  }
 }
 
 export async function getInstance(instanceId: number): Promise<InstanceInfo> {

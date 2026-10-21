@@ -18,9 +18,8 @@ import { SELL_MARKUP } from "./catalog";
 const HF_README = (repo: string) => `https://huggingface.co/${repo}/raw/main/README.md`;
 const HF_API = (repo: string) => `https://huggingface.co/api/models/${repo}`;
 
-/** Fixed targets from the product decision, not the model card. */
+/** Default KV-sizing context when a card states none. */
 export const TARGET_CONTEXT = 262144;
-export const TARGET_OUTPUT = 32768;
 
 export interface SamplerSettings {
   temperature: number | null;
@@ -242,6 +241,8 @@ export interface FitInput {
    * better than the estimate does.
    */
   measuredTokS?: number | null;
+  /** Context the KV cache is sized for; defaults to TARGET_CONTEXT. */
+  contextTokens?: number | null;
 }
 
 /**
@@ -250,7 +251,8 @@ export interface FitInput {
  * by the bytes a token moves (activated weights + that token's KV).
  */
 export function recommendGpus(fit: FitInput): GpuRecommendation[] {
-  const kvGb = (fit.kvLayers * fit.kvHeads * KV_BYTES_PER_TOKEN_PER_LAYER * TARGET_CONTEXT) / 1e9;
+  const context = fit.contextTokens ?? TARGET_CONTEXT;
+  const kvGb = (fit.kvLayers * fit.kvHeads * KV_BYTES_PER_TOKEN_PER_LAYER * context) / 1e9;
   const needGb = fit.weightsGb + kvGb;
   // GB a token moves. Prefer the card's own measurement: bandwidth divided by
   // the tok/s it reports, on one GPU, weights-bound.
@@ -386,6 +388,8 @@ export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
     kvHeads: kvHeads ? Number(kvHeads[1]) : 2,
     activation: /expert/i.test(readme) ? SPARSE_ACTIVATION : 1,
     measuredTokS: measuredTokS(readme, analysis.quant),
+    // Size for the context the card actually states, not the target.
+    contextTokens: analysis.contextTokens,
   });
   if (weights === null) analysis.notes.push("Could not read GGUF file sizes; GPU fit assumes 84 GB.");
 

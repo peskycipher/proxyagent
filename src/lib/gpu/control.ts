@@ -20,7 +20,7 @@ import { touchPodActivity } from "./store";
  */
 
 interface GpuControl {
-  start(userId: string, clusterId: string): Promise<StartResult>;
+  start(userId: string, clusterId: string, modelId?: string): Promise<StartResult>;
   status(userId: string): Promise<GpuStatus>;
   stop(userId: string): Promise<GpuStatus>;
   touch(userId: string): void;
@@ -42,17 +42,17 @@ function stub(userId: string): UserPodController | null {
 type StartResult = { ok: true; status: GpuStatus } | { ok: false; error: string };
 
 export const gpuControl: GpuControl = {
-  async start(userId, clusterId): Promise<StartResult> {
+  async start(userId, clusterId, modelId?): Promise<StartResult> {
     const s = stub(userId);
     if (!s) {
       try {
-        return { ok: true, status: await startGpuPod(userId, clusterId) };
+        return { ok: true, status: await startGpuPod(userId, clusterId, modelId) };
       } catch (e) {
         return { ok: false, error: (e as Error).message };
       }
     }
     try {
-      return await s.start(userId, clusterId);
+      return await s.start(userId, clusterId, modelId);
     } catch (e) {
       logger.error("gpu control start failed", { userId, error: (e as Error).message });
       return { ok: false, error: (e as Error).message };

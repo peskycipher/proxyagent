@@ -61,10 +61,14 @@ export class UserPodController extends DurableObject {
   }
 
   /** Tagged result: thrown errors lose their message across the DO boundary. */
-  async start(userId: string, clusterId: string): Promise<{ ok: true; status: GpuStatus } | { ok: false; error: string }> {
+  async start(
+    userId: string,
+    clusterId: string,
+    modelId?: string,
+  ): Promise<{ ok: true; status: GpuStatus } | { ok: false; error: string }> {
     await this.remember(userId);
     try {
-      const status = await startGpuPod(userId, clusterId);
+      const status = await startGpuPod(userId, clusterId, modelId);
       await this.armNextTick();
       return { ok: true, status };
     } catch (e) {

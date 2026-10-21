@@ -18,6 +18,7 @@ export interface GpuPodRow {
   state: PodState;
   endpoint: string | null;
   api_key: string | null;
+  model_id: string | null;
   billed_upto: number | null;
   last_activity_at: number | null;
   created_at: number;
@@ -111,14 +112,15 @@ export async function putPodRow(
   const existing = await getPodRow(userId);
   if (!existing) {
     await (await getDb()).run(
-      `INSERT INTO user_pods (user_id, cluster_id, instance_id, state, endpoint, api_key, billed_upto, last_activity_at, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO user_pods (user_id, cluster_id, instance_id, state, endpoint, api_key, model_id, billed_upto, last_activity_at, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       userId,
       patch.cluster_id ?? "",
       patch.instance_id ?? null,
       patch.state ?? "off",
       patch.endpoint ?? null,
       patch.api_key ?? null,
+      patch.model_id ?? null,
       patch.billed_upto ?? null,
       patch.last_activity_at ?? null,
       now,

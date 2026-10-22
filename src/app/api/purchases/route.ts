@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser, unauthorized } from "@/lib/route-session";
 import { acceptedCoins, convertUsdToCoin, createCharge, getQrcode, payoutWalletFor } from "@/lib/gateway";
-import { createPurchase, attachCharge } from "@/lib/purchases";
+import { createPurchase, attachCharge, GpuPriceUnavailableError } from "@/lib/purchases";
 import { tierFor } from "@/lib/pricing";
 import { clusterById } from "@/lib/gpu/catalog";
 import { logger } from "@/lib/logger";
@@ -43,7 +43,20 @@ export async function POST(req: Request) {
   // purchase, store it with the order, and embed it in the callback URL — the
   // webhook handler rejects callbacks whose nonce doesn't match what we stored.
   const nonce = randomBytes(16).toString("hex");
-  const purchase = await createPurchase(user.id, hours, coin, nonce, clusterId, modelId);
+  let purchase;
+  try {
+    purchase = await createPurchase(user.id, hours, coin, nonce, clusterId, modelId);
+  } catch (e) {
+    // Unpriced market: createPurchase inserts nothing and charges nothing —
+    // no catalog estimate is ever charged for a per-GPU pack.
+    if (e instanceof GpuPriceUnavailableError) {
+      return NextResponse.json(
+        { error: "live GPU price is unavailable right now — try again later" },
+        { status: 503 },
+      );
+    }
+    throw e;
+  }
 
   track("purchase.created", {
     "app.user.id": user.id,

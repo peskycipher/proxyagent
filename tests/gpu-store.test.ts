@@ -32,8 +32,8 @@ const CLUSTER = "rtx4090x4";
 vi.mock("@/lib/gpu/provision", () => ({
   gpuRentalsEnabled: () => true,
   searchOffers: vi.fn(),
-  liveOfferPrice: vi.fn(async () => null),
-  liveRateCents: vi.fn(async () => ({ cents: 192, estimated: true })),
+  selectLiveOffer: vi.fn(async () => null),
+  selectedOfferRateCents: vi.fn(async () => null),
   createInstance: vi.fn(),
   destroyInstance: vi.fn(),
   getInstance: vi.fn(async () => ({

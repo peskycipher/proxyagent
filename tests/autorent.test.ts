@@ -40,10 +40,16 @@ vi.mock("@/lib/gpu/store", async (importOriginal) => {
 });
 
 vi.mock("@/lib/gpu/provision", async (importOriginal) => {
-  // Partial mock: createPurchase's live pricing must stay real; only the
-  // rentals gate is faked (cluster purchases price via liveRateCents).
+  // Partial mock: only the rentals gate and the rate source are faked —
+  // these tests price cluster purchases at a fixed live rate ($1.60/h × 1.2
+  // = 192 cents, what the market stub would return) so createPurchase keeps
+  // inserting; the hook's contract is what it passes to gpuControl.start.
   const actual = await importOriginal<typeof import("@/lib/gpu/provision")>();
-  return { ...actual, gpuRentalsEnabled: () => fakeRentals.enabled };
+  return {
+    ...actual,
+    gpuRentalsEnabled: () => fakeRentals.enabled,
+    selectedOfferRateCents: async () => 192,
+  };
 });
 
 async function fresh() {

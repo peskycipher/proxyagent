@@ -16,7 +16,7 @@
  * here — it is the idle/zero-balance teardown the user chose.
  */
 
-import { DISK_GB, offerSearchBody, pickBestOffer, rateUsdCents, SELL_MARKUP, type VastOffer } from "./catalog";
+import { DISK_GB, offerSearchBody, pickBestOffer, sellRateCentsFromDph, type VastOffer } from "./catalog";
 import { ONSTARTUP_SCRIPT } from "./onstartup-script";
 
 const API_BASE = "https://console.vast.ai/api/v0";
@@ -102,30 +102,35 @@ export async function searchOffers(clusterId: string): Promise<VastOffer[]> {
 let inFlight = 0;
 
 /**
- * Live rent for a cluster: the cheapest rentable offer's dollars/hour
- * (vast's dph_total — GPU plus the disk the rental allocates), or null when
- * nothing is rentable right now. The catalog's costHrUsd is only an
- * estimate; this is what an instance would actually cost.
+ * Pick the offer to rent from the live market using the shared selector
+ * (catalog.pickBestOffer). Throws when the search itself fails; null when
+ * the market has no qualifying priced offer right now — callers decide how
+ * that is represented (unavailable for quotes, an error for rentals). One
+ * selection for EVERYTHING the offer decides: the rate shown, the charge
+ * taken and the instance rented can never name different offers.
  */
-export async function liveOfferPrice(clusterId: string): Promise<number | null> {
-  const priced = (await searchOffers(clusterId))
-    .map((o) => o.dphTotal)
-    .filter((p): p is number => typeof p === "number" && p > 0);
-  return priced.length ? Math.min(...priced) : null;
+export async function selectLiveOffer(clusterId: string): Promise<VastOffer | null> {
+  return pickBestOffer(await searchOffers(clusterId));
 }
 
 /**
- * The sell rate for a cluster in whole USD cents per hour: the cheapest
- * live rentable offer plus the platform margin, falling back to the catalog
- * estimate (already marked up) when the market has nothing or the search
- * fails. ONE source for both the price the portal shows and the price a
- * purchase charges — /api/gpu/clusters and createPurchase both call this.
+ * THE per-GPU rate source: the selected offer's live dph_total plus the
+ * platform margin (sellRateCentsFromDph — ×1.2 applied directly to
+ * dph_total, never scaled by the cluster GPU count), in whole USD cents.
+ * Returns null when no qualifying priced offer exists or the search fails —
+ * callers MUST represent that as unreachable/unavailable pricing, never a
+ * catalog estimate. One source for the price the portal shows, the price
+ * the My-GPU modal shows and the price a purchase charges
+ * (/api/gpu/clusters, /api/gpu/options and createPurchase all call this).
  */
-export async function liveRateCents(clusterId: string): Promise<{ cents: number; estimated: boolean }> {
-  const live = await liveOfferPrice(clusterId).catch(() => null);
-  return live === null
-    ? { cents: rateUsdCents(clusterId), estimated: true }
-    : { cents: Math.round(live * 100 * SELL_MARKUP), estimated: false };
+export async function selectedOfferRateCents(clusterId: string): Promise<number | null> {
+  try {
+    const best = await selectLiveOffer(clusterId);
+    if (!best || best.dphTotal == null) return null;
+    return sellRateCentsFromDph(best.dphTotal);
+  } catch {
+    return null; // search failure is the same "unavailable" state, never an estimate
+  }
 }
 
 export interface InstanceInfo {
@@ -159,8 +164,10 @@ export async function createInstance(
   userId: string,
   opts?: { hfRepo?: string | null; modelName?: string | null; modelFiles?: string[] },
 ): Promise<number> {
-  const best = pickBestOffer(await searchOffers(clusterId));
-  if (!best) throw new VastProvisionError(`no rentable offers for ${clusterId}`, 404);
+  // The rental rents the SAME offer the rate source priced (selectLiveOffer):
+  // an unpriced market rents nothing, exactly as it quotes nothing.
+  const best = await selectLiveOffer(clusterId);
+  if (!best) throw new VastProvisionError(`no priced rentable offers for ${clusterId}`, 404);
   const perModel = opts?.hfRepo
     ? `export HF_REPO=${JSON.stringify(opts.hfRepo)} MODEL_NAME=${JSON.stringify(opts.modelName ?? opts.hfRepo)} MODEL_FILES=${JSON.stringify((opts.modelFiles ?? []).join(" "))}\n`
     : "";

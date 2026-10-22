@@ -27,6 +27,7 @@ export default function PurchaseCard({
   modelId,
   currencySlot,
   tiersSlot,
+  quoteUnavailable,
 }: {
   tiers: Tier[];
   coins: string[];
@@ -42,6 +43,12 @@ export default function PurchaseCard({
   /** Host element for the time-block buttons (e.g. the selected cluster row).
    *  Falls back to the card's own tier grid when unset. */
   tiersSlot?: HTMLElement | null;
+  /** No qualifying live price for this cluster (slice 03): the checkout
+   *  affordances are withheld entirely — the statement the portal/modal
+   *  rendered is the whole interaction; nothing may charge a catalog
+   *  estimate. Distinct from "$--" placeholders (a no-model selection) and
+   *  from a load error. The currency select stays usable. */
+  quoteUnavailable?: boolean;
 }) {
   const router = useRouter();
   const [selectedHours, setSelectedHours] = useState<number>(tiers[0]?.hours ?? 1);
@@ -164,6 +171,37 @@ export default function PurchaseCard({
     });
   }
 
+  /** The display-currency picker — the only affordance that survives an
+   *  unpriced quote (it prices nothing, so it harms nothing). */
+  const currencySelect = CURRENCIES.length > 0 &&
+    (currencySlot ? (
+      createPortal(<CurrencySelect currency={currency} onCurrencyChange={setCurrency} />, currencySlot)
+    ) : (
+      <div className="tier-field">
+        <div className="muted field-label">Currency</div>
+        <CurrencySelect currency={currency} onCurrencyChange={setCurrency} />
+      </div>
+    ));
+
+  // Unpriced quote: the statement is the whole interaction — tier buttons,
+  // coin picker and Buy are withheld (absent, not grayed-out ghosts), because
+  // any charge there would come from a forbidden catalog estimate. Rendered
+  // into tiersSlot when the host provides one, inline otherwise.
+  if (quoteUnavailable) {
+    const note = (
+      <div className="error" style={{ margin: "4px 8px" }}>
+        Live price unavailable — per-GPU packs can't be bought right now. Nothing here charges or
+        withholds existing paid time.
+      </div>
+    );
+    return (
+      <div>
+        {currencySelect}
+        {tiersSlot ? createPortal(note, tiersSlot) : note}
+      </div>
+    );
+  }
+
   return (
     <div>
       {tiersSlot ? (
@@ -171,15 +209,7 @@ export default function PurchaseCard({
       ) : (
         <div className="tier-grid">{tierButtons}</div>
       )}
-      {CURRENCIES.length > 0 &&
-        (currencySlot ? (
-          createPortal(<CurrencySelect currency={currency} onCurrencyChange={setCurrency} />, currencySlot)
-        ) : (
-          <div className="tier-field">
-            <div className="muted field-label">Currency</div>
-            <CurrencySelect currency={currency} onCurrencyChange={setCurrency} />
-          </div>
-        ))}
+      {currencySelect}
       {coins.length > 0 && (
         <div className="tier-field">
           <div className="muted field-label">Pay with</div>

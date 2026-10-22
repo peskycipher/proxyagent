@@ -4,9 +4,10 @@
  *
  * Rows are verbatim from ~/Projects/vast/vast.sh's "GPU recommendations
  * (256K KV)" table for the model it deploys (IQ3_S weights ~84 GB, 256K KV
- * adds ~20-40 GB). costHrUsd is vast.ai's typical rent estimate; per the
- * billing decision, per-GPU credit packs are SOLD at that instance rate
- * (SELL_MARKUP — the portal and the My-GPU modal both price through rateUsdCents).
+ * adds ~20-40 GB). costHrUsd is vast.ai's typical rent estimate — kept for
+ * the table's shape only: every quote (portal, My-GPU modal, purchase charge)
+ * prices from the LIVE market through the selector in provision.ts, and a
+ * missing live price is shown as unavailable instead of this estimate.
  *
  * Pure module (no env, no fetch) so pricing and offer selection are unit-
  * testable; live offer search + rental live in ./provision.ts.
@@ -75,16 +76,16 @@ export function modelById(id: string): GpuModel | undefined {
   return MODELS.find((m) => m.id === id);
 }
 
-/** Sell rate of a cluster in whole USD cents per hour (markup applied). */
-export function rateUsdCents(clusterId: string): number {
-  const c = clusterById(clusterId);
-  if (!c) throw new Error(`Unknown cluster: ${clusterId}`);
-  return Math.round(c.costHrUsd * 100 * SELL_MARKUP);
-}
-
-/** Price of a per-GPU credit pack in whole USD cents, at the catalog rate. */
-export function packUsdCents(clusterId: string, hours: number): number {
-  return packUsdCentsFromRate(rateUsdCents(clusterId), hours);
+/**
+ * Sell rate of a LIVE offer in whole USD cents per hour: the platform margin
+ * applied DIRECTLY to the offer's dph_total — never scaled by the cluster GPU
+ * count ("per-GPU" names the pack type, not the rate's unit; owner decision,
+ * slice 03). The one margin application for every per-GPU surface: portal
+ * table, My-GPU modal and the purchase charge all price through this.
+ * Math.round(1.40 * 100 * 1.2) = 168 → $1.68/h.
+ */
+export function sellRateCentsFromDph(dphTotal: number): number {
+  return Math.round(dphTotal * 100 * SELL_MARKUP);
 }
 
 /**
@@ -111,21 +112,28 @@ export interface VastOffer {
   reliability2?: number;
   /** Dollars/hour for the offer (vast's dph_total). Optional: older callers omit it. */
   dphTotal?: number | null;
+  /** Legacy field vast no longer returns; kept for response-shape tolerance only. */
   priceDolhr?: number | null;
 }
 
 /**
- * Pick the offer to rent from a /api/v0/bundles/ result: rentable offers
- * only, best reliability first, then cheapest quoted, then lowest id for
- * determinism. Null when nothing is rentable.
+ * THE offer selector — the single source behind the rental, the portal
+ * quote, the My-GPU modal quote and the per-GPU purchase charge (provision
+ * .searchOffers → here → sellRateCentsFromDph / createInstance). Rentable
+ * offers with a FINITE POSITIVE live dph_total only; then reliability
+ * descending, cheapest dph_total ascending, lowest id for determinism.
+ * Null when nothing qualifies — that null IS the "price unavailable" state;
+ * the missing/0/negative/NaN filter is what makes quote and rental never
+ * price or rent an unpriced offer (a missing dphTotal cannot fall back to
+ * the catalog estimate).
  */
 export function pickBestOffer(offers: readonly VastOffer[]): VastOffer | null {
-  const usable = offers.filter((o) => o.rentable !== false);
+  const validPrice = (o: VastOffer) =>
+    typeof o.dphTotal === "number" && Number.isFinite(o.dphTotal) && o.dphTotal > 0;
+  const usable = offers.filter((o) => o.rentable !== false && validPrice(o));
   if (usable.length === 0) return null;
   return usable.reduce((best, o) => {
-    // Rank on the live dph_total (priceDolhr is the legacy field name vast
-    // no longer returns); reliability first, then cheapest, then lowest id.
-    const rank = (x: VastOffer) => [-(x.reliability2 ?? 0), x.dphTotal ?? x.priceDolhr ?? Infinity, x.id];
+    const rank = (x: VastOffer) => [-(x.reliability2 ?? 0), x.dphTotal as number, x.id];
     const a = rank(best);
     const b = rank(o);
     return b[0] < a[0] || (b[0] === a[0] && (b[1] < a[1] || (b[1] === a[1] && b[2] < a[2]))) ? o : best;

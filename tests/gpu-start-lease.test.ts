@@ -18,9 +18,11 @@ const fakeDestroy = vi.fn();
 vi.mock("@/lib/gpu/provision", async (importOriginal) => {
   // Partial mock: the catalog/pricing stays real (createPurchase prices here);
   // only the provision calls are faked (they would hit the vast/HF network).
+  // The rate source is a fixed priced offer ($1.60/h × 1.2 = 192 cents).
   const actual = await importOriginal<typeof import("@/lib/gpu/provision")>();
   return {
     ...actual,
+    selectedOfferRateCents: async () => 192,
     createInstance: (...args: unknown[]) => fakeCreate(...(args as [])) as Promise<number>,
     destroyInstance: (...args: unknown[]) => fakeDestroy(...(args as [])) as Promise<void>,
   };

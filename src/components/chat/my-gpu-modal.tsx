@@ -25,10 +25,12 @@ interface Cluster {
   gpuName: string;
   numGpus: number;
   gpuRamGb: number;
-  costHrUsd: number;
+  /** Null = no qualifying live price ("Price unavailable" — not an estimate). */
+  costHrUsd: number | null;
   estTokS: number;
   note: string;
-  packs: Pack[];
+  /** Null alongside costHrUsd: new packs cannot be priced for this cluster. */
+  packs: Pack[] | null;
 }
 interface ModelOpt {
   id: string;
@@ -113,6 +115,8 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
   const cluster = clusters.find((c) => c.id === clusterId);
   const balance = balances[clusterId] ?? 0;
   const rentedHere = pod && pod.state !== "off" && pod.clusterId === clusterId;
+  /** No qualifying live price: rows stay, price slots and checkout go. */
+  const quoteUnavailable = !!cluster && cluster.packs === null;
 
   async function start() {
     setBusy(true);
@@ -204,7 +208,13 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       <span className="muted"> · {c.gpuRamGb * c.numGpus} GB VRAM</span>
                     </span>
                     <span style={{ flex: 1 }}>~{c.estTokS} tok/s</span>
-                    <span style={{ fontWeight: 600 }}>{usd(c.costHrUsd)}/h</span>
+                    <span style={{ fontWeight: 600 }}>
+                      {c.costHrUsd === null ? (
+                        <span className="error">Price unavailable</span>
+                      ) : (
+                        `${usd(c.costHrUsd)}/h`
+                      )}
+                    </span>
                     <span className="muted" style={{ flex: 1 }}>{c.note}</span>
                   </button>
                 );
@@ -217,7 +227,13 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                   <div>
                     <strong>{cluster.gpuName} × {cluster.numGpus}</strong>{" "}
                     <span className="muted">
-                      — {usd(cluster.costHrUsd)}/h · paid time left: {fmt(balance)}
+                      —{" "}
+                      {quoteUnavailable ? (
+                        <span className="error">Price unavailable</span>
+                      ) : (
+                        `${usd(cluster.costHrUsd as number)}/h`
+                      )}{" "}
+                      · paid time left: {fmt(balance)}
                     </span>
                   </div>
                   <button type="button" className="btn" onClick={() => setShowBuy((s) => !s)}>
@@ -227,13 +243,22 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
 
                 {showBuy && (
                   <div style={{ marginTop: 16 }}>
-                    <PurchaseCard
-                      tiers={cluster.packs.map((p) => ({ hours: p.hours, discount: p.discount, cents: p.usdCents }))}
-                      coins={opts.coins}
-                      clusterId={cluster.id}
-                      modelId={modelId || undefined}
-                      onBalanceUpdate={() => void refresh()}
-                    />
+                    {quoteUnavailable ? (
+                      /* Packs can't be priced: say so plainly — no placeholder
+                         buttons, nothing to charge a catalog estimate on. */
+                      <div className="error" style={{ padding: "10px 12px" }}>
+                        Live price unavailable — new packs can't be bought for this cluster right
+                        now.
+                      </div>
+                    ) : (
+                      <PurchaseCard
+                        tiers={cluster.packs!.map((p) => ({ hours: p.hours, discount: p.discount, cents: p.usdCents }))}
+                        coins={opts.coins}
+                        clusterId={cluster.id}
+                        modelId={modelId || undefined}
+                        onBalanceUpdate={() => void refresh()}
+                      />
+                    )}
                   </div>
                 )}
 
@@ -272,11 +297,15 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                           ? "Renting…"
                           : balance < 1
                             ? "Buy time first"
-                            : `Start instance — ${usd(cluster.costHrUsd)}/h of paid time`}
+                            : quoteUnavailable
+                              ? /* the rate can't be stated — the label drops it */
+                                "Start instance"
+                              : `Start instance — ${usd(cluster!.costHrUsd as number)}/h of paid time`}
                       </button>
                       <span className="muted">
-                        One dedicated instance per account — starting a different cluster destroys the
-                        current rental (unspent time stays banked).
+                        {quoteUnavailable
+                          ? `Your ${fmt(balance)} of paid time is intact and still starts this cluster — no new purchase is possible now.`
+                          : "One dedicated instance per account — starting a different cluster destroys the current rental (unspent time stays banked)."}
                       </span>
                     </>
                   )}

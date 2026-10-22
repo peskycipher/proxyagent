@@ -2,7 +2,7 @@ import { getDb, newId, type DbStmt } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { priceUsdCents, secondsForBlock, tierFor } from "@/lib/pricing";
 import { clusterById, packUsdCentsFromRate } from "@/lib/gpu/catalog";
-import { liveRateCents } from "@/lib/gpu/provision";
+import { selectedOfferRateCents } from "@/lib/gpu/provision";
 
 export interface PurchaseRow {
   id: string;
@@ -22,6 +22,14 @@ export interface PurchaseRow {
   model_id: string | null;
 }
 
+/**
+ * No qualifying priced offer exists for the cluster (or the vast search
+ * failed): a per-GPU pack cannot be priced, so the purchase is refused —
+ * the slice forbids charging a catalog estimate for one. Shared-pool
+ * purchases never throw this.
+ */
+export class GpuPriceUnavailableError extends Error {}
+
 export async function createPurchase(
   userId: string,
   hours: number,
@@ -32,18 +40,25 @@ export async function createPurchase(
 ): Promise<PurchaseRow> {
   tierFor(hours); // throws for unknown block sizes
   if (clusterId && !clusterById(clusterId)) throw new Error(`Unknown cluster: ${clusterId}`);
-  // The charge uses the same live rate the portal displayed (liveRentCents
-  // is shared with /api/gpu/clusters) — seconds may pass between display and
-  // purchase, so live prices can drift slightly, never to the stale
-  // catalog-vs-live mismatch of old.
-  const rate = clusterId ? await liveRateCents(clusterId) : null;
+  // The charge uses the same live rate the portal and modal displayed
+  // (selectedOfferRateCents is the ONE rate source). Seconds may pass
+  // between display and purchase, so the price may move with the market;
+  // the confirmation always shows this server-calculated amount. When the
+  // market is unpriced the rate is null and the purchase is refused —
+  // BEFORE any insert, so nothing is created and nothing is charged off a
+  // catalog estimate.
+  const clusterRateCents = clusterId ? await selectedOfferRateCents(clusterId) : null;
+  if (clusterId && clusterRateCents === null) {
+    throw new GpuPriceUnavailableError(`no live GPU price for ${clusterId} right now`);
+  }
+  const rateCents: number | null = clusterId ? (clusterRateCents as number) : null;
   const row: PurchaseRow = {
     id: newId("pur"),
     user_id: userId,
     coin,
     address_in: null,
     seconds: secondsForBlock(hours),
-    amount_usd_cents: rate ? packUsdCentsFromRate(rate.cents, hours) : priceUsdCents(hours),
+    amount_usd_cents: rateCents !== null ? packUsdCentsFromRate(rateCents, hours) : priceUsdCents(hours),
     status: "pending",
     created_at: Date.now(),
     confirmed_at: null,

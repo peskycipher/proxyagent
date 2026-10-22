@@ -2,18 +2,21 @@ import { NextResponse } from "next/server";
 import { requireUser, unauthorized } from "@/lib/route-session";
 import { CLUSTERS, packUsdCentsFromRate } from "@/lib/gpu/catalog";
 import { TIERS } from "@/lib/pricing";
-import { liveRateCents } from "@/lib/gpu/provision";
+import { selectedOfferRateCents } from "@/lib/gpu/provision";
 import { clustersForModel, offeredModel } from "@/lib/offered-models";
 
 /**
  * GET /api/gpu/clusters?model=<id> — the GPU clusters able to run a model,
- * priced from the live vast.ai offer market.
+ * priced from the LIVE vast.ai offer market.
  *
  * The catalog row (vast.sh's recommendation table) decides WHICH clusters can
- * run the model; the $/h is the cheapest rentable offer's dph_total right
- * now, plus the platform margin. A cluster with nothing rentable falls back
- * to the catalog estimate. One vast search per cluster, in parallel — this is
- * the slow call the portal shows a spinner for.
+ * run the model; the $/h is the shared selector's picked offer's dph_total
+ * (×1.2 margin, no GPU-count scaling) — the same source the purchase charge
+ * uses, so the price shown is the price paid. When no qualifying priced
+ * offer exists or the search fails, rateHrUsd and tiers are null and the
+ * client renders "Price unavailable" — there is deliberately NO catalog
+ * fallback. One vast search per cluster, in parallel — this is the slow
+ * call the portal shows a spinner for.
  */
 export async function GET(req: Request) {
   const user = await requireUser();
@@ -25,9 +28,9 @@ export async function GET(req: Request) {
 
   const clusters = await Promise.all(
     clustersForModel(model).map(async (c) => {
-      // One rate source with the purchase charge (liveRateCents), so the
-      // price shown is the price paid.
-      const rate = await liveRateCents(c.id);
+      // One rate source with the purchase charge (selectedOfferRateCents),
+      // so the price shown is the price paid.
+      const cents = await selectedOfferRateCents(c.id);
       return {
         id: c.id,
         gpuName: c.gpuName,
@@ -37,13 +40,13 @@ export async function GET(req: Request) {
         hostRamGb: c.hostRamGb,
         estTokS: c.estTokS,
         note: c.note,
-        rateHrUsd: rate.cents / 100,
-        /** True when the rate came from the catalog estimate, not a live offer. */
-        estimated: rate.estimated,
-        tiers: TIERS.map((t) => ({
+        /** Null = no qualifying live price ("Price unavailable"). */
+        rateHrUsd: cents === null ? null : cents / 100,
+        /** Null alongside rateHrUsd: the per-GPU time blocks are unpriced. */
+        tiers: cents === null ? null : TIERS.map((t) => ({
           hours: t.hours,
           discount: t.discount,
-          cents: packUsdCentsFromRate(rate.cents, t.hours),
+          cents: packUsdCentsFromRate(cents, t.hours),
         })),
       };
     }),

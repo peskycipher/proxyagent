@@ -7,6 +7,13 @@ import fs from "node:fs";
 const { fireAutoRentMock } = vi.hoisted(() => ({ fireAutoRentMock: vi.fn() }));
 vi.mock("@/lib/gpu/autorent", () => ({ fireAutoRent: fireAutoRentMock }));
 
+// Fixed live GPU rate for cluster purchases seeded here ($1.60/h × 1.2 = 192
+// cents): the reconcile flow never depends on the vast market itself.
+vi.mock("@/lib/gpu/provision", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/gpu/provision")>();
+  return { ...actual, selectedOfferRateCents: async () => 192 };
+});
+
 const TMP = path.join(process.cwd(), "data", "test-reconcile.db");
 
 async function fresh() {

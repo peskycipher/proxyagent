@@ -23,7 +23,7 @@ function clusterLabel(id: string): string {
   return c ? `${c.gpuName} × ${c.numGpus}` : id;
 }
 
-/** A GPU cluster able to run a model, with pack prices at the GPU rate + margin. */
+/** A GPU cluster able to run a model, with pack prices at the live offer rate + margin. */
 export interface PortalCluster {
   id: string;
   gpuName: string;
@@ -33,8 +33,10 @@ export interface PortalCluster {
   hostRamGb: number;
   estTokS: number;
   note: string;
-  rateHrUsd: number;
-  tiers: Tier[];
+  /** Null = no qualifying live price ("Price unavailable" — not an estimate). */
+  rateHrUsd: number | null;
+  /** Null alongside rateHrUsd: the per-GPU time blocks are unpriced. */
+  tiers: Tier[] | null;
 }
 
 /** A model from the vast.sh script. Its clusters load from /api/gpu/clusters. */
@@ -85,6 +87,10 @@ export default function PortalClient({
 
   const model = models?.find((m) => m.id === modelId);
   const cluster = clusters?.find((c) => c.id === clusterId);
+  // Distinct third state (not loading, not clustersError): the cluster list
+  // loaded fine but no qualifying live price exists for the picked cluster —
+  // the tier buttons, coin picker and Buy are withheld, not placeholders.
+  const quoteUnavailable = !!model && !!cluster && cluster.tiers === null;
   /** No model picked yet → the card shows "$--" placeholders instead of prices. */
   const activeTiers = model ? (cluster?.tiers ?? []) : tiers.map((t) => ({ ...t, cents: -1 }));
 
@@ -199,17 +205,27 @@ export default function PortalClient({
                       <td>{c.gpuRamGb * c.numGpus} GB</td>
                       <td className="muted">{c.vcpu}c / {c.hostRamGb} GB</td>
                       <td>~{c.estTokS}</td>
-                      <td>${c.rateHrUsd.toFixed(2)}</td>
+                      <td>
+                        {c.rateHrUsd === null ? (
+                          <span className="error">Price unavailable</span>
+                        ) : (
+                          `$${c.rateHrUsd.toFixed(2)}`
+                        )}
+                      </td>
                       <td className="muted">{c.note}</td>
                     </tr>
                   );
                 })}
                 {/* The selected cluster's time blocks render into this row
-                    (the purchase card portals them) instead of below the table. */}
+                    (the purchase card portals them) instead of below the table;
+                    an unpriced cluster gets the unavailable statement here. */}
                 {cluster && (
                   <tr>
                     <td colSpan={6} style={{ padding: "8px" }}>
-                      <div ref={tiersSlotRef} className="tier-grid" />
+                      <div
+                        ref={tiersSlotRef}
+                        className={quoteUnavailable ? undefined : "tier-grid"}
+                      />
                     </td>
                   </tr>
                 )}
@@ -217,9 +233,11 @@ export default function PortalClient({
             </table>
             )}
             <div className="muted" style={{ marginTop: 6 }}>
-              {cluster
-                ? `Pricing ${cluster.gpuName} × ${cluster.numGpus} at $${cluster.rateHrUsd.toFixed(2)}/h (GPU cost + 20%). Credits land on that cluster's pack — start the instance in Chat → My GPU.`
-                : "Select a cluster above to price the time blocks."}
+              {quoteUnavailable
+                ? "Live GPU rate unavailable — per-GPU packs can't be priced right now. Try the model again later; shared-pool pricing in the My GPU modal is unaffected."
+                : cluster && cluster.rateHrUsd !== null
+                  ? `Pricing ${cluster.gpuName} × ${cluster.numGpus} at $${cluster.rateHrUsd.toFixed(2)}/h (live Vast rate + 20%). Credits land on that cluster's pack — start the instance in Chat → My GPU.`
+                  : "Select a cluster above to price the time blocks."}
             </div>
           </div>
         )}
@@ -229,6 +247,7 @@ export default function PortalClient({
           clusterId={cluster?.id}
           currencySlot={currencySlot}
           tiersSlot={model ? tiersSlot : null}
+          quoteUnavailable={quoteUnavailable}
           onBalanceUpdate={setBalance}
         />
       </div>

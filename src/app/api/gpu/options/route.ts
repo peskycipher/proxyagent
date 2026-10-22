@@ -7,13 +7,15 @@ import { gpuBalances } from "@/lib/gpu/store";
 import { statusWithBalance } from "@/lib/gpu/lifecycle";
 import { gpuRentalsEnabled } from "@/lib/gpu/provision";
 import { listOfferedModels, clustersForModel } from "@/lib/offered-models";
-import { liveRateCents } from "@/lib/gpu/provision";
+import { selectedOfferRateCents } from "@/lib/gpu/provision";
 
 /**
  * GET /api/gpu/options — everything the My-GPU modal renders in one call.
  * Same model list as the portal (offered models) and the same clusters per
- * model (clustersForModel) at the same live-priced rate (liveRateCents) —
- * the modal cannot quote different prices from the portal.
+ * model (clustersForModel) at the same live-priced rate (selectedOfferRateCents)
+ * — the modal cannot quote different prices from the portal. A null
+ * costHrUsd means no qualifying live price: the modal shows "Price
+ * unavailable" and new packs cannot be bought (paid balances still start).
  */
 export async function GET() {
   const user = await requireUser();
@@ -24,19 +26,21 @@ export async function GET() {
     offered.map(async (m) => {
       const clusters = await Promise.all(
         clustersForModel(m).map(async (c) => {
-          const rate = await liveRateCents(c.id);
+          const cents = await selectedOfferRateCents(c.id);
           return {
             id: c.id,
             gpuName: c.gpuName,
             numGpus: c.numGpus,
             gpuRamGb: c.gpuRamGb * c.numGpus, // total, as the portal shows
-            costHrUsd: rate.cents / 100,
+            /** Null = no qualifying live price ("Price unavailable"). */
+            costHrUsd: cents === null ? null : cents / 100,
             estTokS: c.estTokS,
             note: c.note,
-            packs: TIERS.map((t) => ({
+            /** Null alongside costHrUsd: new packs cannot be priced. */
+            packs: cents === null ? null : TIERS.map((t) => ({
               hours: t.hours,
               discount: t.discount,
-              usdCents: packUsdCentsFromRate(rate.cents, t.hours),
+              usdCents: packUsdCentsFromRate(cents, t.hours),
             })),
           };
         }),

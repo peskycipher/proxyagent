@@ -16,7 +16,14 @@
  * here — it is the idle/zero-balance teardown the user chose.
  */
 
-import { DISK_GB, offerSearchBody, pickBestOffer, sellRateCentsFromDph, type VastOffer } from "./catalog";
+import {
+  DISK_GB,
+  offerSearchBody,
+  pickBestOffer,
+  pickBestRentableOffer,
+  sellRateCentsFromDph,
+  type VastOffer,
+} from "./catalog";
 import { ONSTARTUP_SCRIPT } from "./onstartup-script";
 
 const API_BASE = "https://console.vast.ai/api/v0";
@@ -114,6 +121,17 @@ export async function selectLiveOffer(clusterId: string): Promise<VastOffer | nu
 }
 
 /**
+ * The rental FALLBACK selector: the best rentable offer even when it lacks a
+ * valid price. A paid-balance start does not need a sale quote — the paid
+ * seconds are the charge (slice 03 mini-req 3, review r2 MEDIUM). Same
+ * ranking as the priced selector; throws on search failure, null when
+ * nothing rentable exists.
+ */
+export async function selectRentableOffer(clusterId: string): Promise<VastOffer | null> {
+  return pickBestRentableOffer(await searchOffers(clusterId));
+}
+
+/**
  * THE per-GPU rate source: the selected offer's live dph_total plus the
  * platform margin (sellRateCentsFromDph — ×1.2 applied directly to
  * dph_total, never scaled by the cluster GPU count), in whole USD cents.
@@ -130,6 +148,40 @@ export async function selectedOfferRateCents(clusterId: string): Promise<number 
     return sellRateCentsFromDph(best.dphTotal);
   } catch {
     return null; // search failure is the same "unavailable" state, never an estimate
+  }
+}
+
+export interface LiveMarketStatus {
+  /** Pack rate in USD cents, null when no qualifying priced offer or search failure. */
+  rateCents: number | null;
+  /**
+   * True when the search succeeded and at least one rentable offer exists —
+   * an already-paid start CAN rent now even when rateCents is null (unpriced
+   * offers are rentable; false means a start genuinely cannot rent and the
+   * UI copy must not promise one).
+   */
+  rentable: boolean;
+}
+
+/**
+ * One read of the live market answering BOTH quote questions: is there a
+ * price for a new pack, and is there an instance for a paid start.
+ * Quotes/charges use the priced selection only (fail-closed, no estimate);
+ * `rentable` distinguishes "rentable but unpriced" from "nothing to rent /
+ * search failed" (search failure also reports rentable: false — unknown
+ * market, no promise of a start).
+ */
+export async function liveMarketStatus(clusterId: string): Promise<LiveMarketStatus> {
+  try {
+    const offers = await searchOffers(clusterId);
+    const priced = pickBestOffer(offers);
+    return {
+      rateCents:
+        priced && priced.dphTotal != null ? sellRateCentsFromDph(priced.dphTotal) : null,
+      rentable: pickBestRentableOffer(offers) !== null,
+    };
+  } catch {
+    return { rateCents: null, rentable: false };
   }
 }
 
@@ -164,10 +216,14 @@ export async function createInstance(
   userId: string,
   opts?: { hfRepo?: string | null; modelName?: string | null; modelFiles?: string[] },
 ): Promise<number> {
-  // The rental rents the SAME offer the rate source priced (selectLiveOffer):
-  // an unpriced market rents nothing, exactly as it quotes nothing.
-  const best = await selectLiveOffer(clusterId);
-  if (!best) throw new VastProvisionError(`no priced rentable offers for ${clusterId}`, 404);
+  // The rental rents the SAME offer the rate source priced when the market
+  // has one (selectLiveOffer). A rentable-but-unpriced offer is still
+  // rentable: an already-paid start does not need a sale quote — the paid
+  // seconds ARE the charge (slice 03 mini-req 3; review r2 MEDIUM), so the
+  // priced selector's null falls back to the best rentable offer. Search
+  // failure or no rentable offer still throws — no start is possible.
+  const best = (await selectLiveOffer(clusterId)) ?? (await selectRentableOffer(clusterId));
+  if (!best) throw new VastProvisionError(`no rentable offers for ${clusterId}`, 404);
   const perModel = opts?.hfRepo
     ? `export HF_REPO=${JSON.stringify(opts.hfRepo)} MODEL_NAME=${JSON.stringify(opts.modelName ?? opts.hfRepo)} MODEL_FILES=${JSON.stringify((opts.modelFiles ?? []).join(" "))}\n`
     : "";

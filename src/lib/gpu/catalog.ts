@@ -117,25 +117,59 @@ export interface VastOffer {
 }
 
 /**
- * THE offer selector — the single source behind the rental, the portal
- * quote, the My-GPU modal quote and the per-GPU purchase charge (provision
- * .searchOffers → here → sellRateCentsFromDph / createInstance). Rentable
- * offers with a FINITE POSITIVE live dph_total only; then reliability
- * descending, cheapest dph_total ascending, lowest id for determinism.
- * Null when nothing qualifies — that null IS the "price unavailable" state;
- * the missing/0/negative/NaN filter is what makes quote and rental never
- * price or rent an unpriced offer (a missing dphTotal cannot fall back to
- * the catalog estimate).
+ * Deterministic ranking shared by both selectors: reliability descending,
+ * cheapest valid dph_total ascending (an unpriced offer sorts LAST within
+ * equal reliability — never ahead of a cheaper priced one), lowest id.
+ */
+const rankOffer = (x: VastOffer) => [
+  -(x.reliability2 ?? 0),
+  typeof x.dphTotal === "number" && Number.isFinite(x.dphTotal) && x.dphTotal > 0
+    ? x.dphTotal
+    : Infinity,
+  x.id,
+];
+
+/**
+ * THE priced offer selector — the single source behind the portal quote, the
+ * My-GPU modal quote and the per-GPU purchase charge (provision.searchOffers
+ * → here → sellRateCentsFromDph). Rentable offers with a FINITE POSITIVE
+ * live dph_total only; then the shared ranking. Null when nothing qualifies
+ * — that null IS the "price unavailable" state; the missing/0/negative/NaN
+ * filter is what makes a quote never price an unpriced offer (a missing
+ * dphTotal cannot fall back to the catalog estimate).
  */
 export function pickBestOffer(offers: readonly VastOffer[]): VastOffer | null {
-  const validPrice = (o: VastOffer) =>
-    typeof o.dphTotal === "number" && Number.isFinite(o.dphTotal) && o.dphTotal > 0;
-  const usable = offers.filter((o) => o.rentable !== false && validPrice(o));
+  const usable = offers.filter((o) => {
+    const price = o.dphTotal;
+    return (
+      o.rentable !== false &&
+      typeof price === "number" &&
+      Number.isFinite(price) &&
+      price > 0
+    );
+  });
   if (usable.length === 0) return null;
   return usable.reduce((best, o) => {
-    const rank = (x: VastOffer) => [-(x.reliability2 ?? 0), x.dphTotal as number, x.id];
-    const a = rank(best);
-    const b = rank(o);
+    const a = rankOffer(best);
+    const b = rankOffer(o);
+    return b[0] < a[0] || (b[0] === a[0] && (b[1] < a[1] || (b[1] === a[1] && b[2] < a[2]))) ? o : best;
+  });
+}
+
+/**
+ * THE rentable offer selector — the rental fallback: what a PAID-BALANCE
+ * start can rent when the market's offers are rentable but lack a valid
+ * price (an already-paid rental does not need a sale quote — the paid
+ * seconds are the charge; review r2 MEDIUM, slice 03 mini-req 3). Same
+ * shared ranking; no price validity requirement. Null only when nothing
+ * rentable exists. Quotes and charges never use this — see pickBestOffer.
+ */
+export function pickBestRentableOffer(offers: readonly VastOffer[]): VastOffer | null {
+  const usable = offers.filter((o) => o.rentable !== false);
+  if (usable.length === 0) return null;
+  return usable.reduce((best, o) => {
+    const a = rankOffer(best);
+    const b = rankOffer(o);
     return b[0] < a[0] || (b[0] === a[0] && (b[1] < a[1] || (b[1] === a[1] && b[2] < a[2]))) ? o : best;
   });
 }

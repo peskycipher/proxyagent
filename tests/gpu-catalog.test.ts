@@ -6,6 +6,7 @@ import {
   packSeconds,
   packUsdCentsFromRate,
   pickBestOffer,
+  pickBestRentableOffer,
   sellRateCentsFromDph,
   offerSearchBody,
 } from "@/lib/gpu/catalog";
@@ -93,6 +94,41 @@ describe("pickBestOffer (the shared priced selector)", () => {
       { id: 10, rentable: true, reliability2: 0.5, dphTotal: 1.8 },
     ]);
     expect(best?.id).toBe(10);
+  });
+});
+
+describe("pickBestRentableOffer (the rental fallback selector)", () => {
+  it("a rentable unpriced offer IS selectable — a paid start needs no sale quote", () => {
+    const best = pickBestRentableOffer([
+      { id: 30, rentable: true, reliability2: 0.99 }, // missing price
+      { id: 10, rentable: true, reliability2: 0.5, dphTotal: 1.8 },
+    ]);
+    expect(best?.id).toBe(30); // reliability wins; price is not required
+  });
+
+  it("keeps the shared ranking: unpriced offers sort below priced ones within equal reliability", () => {
+    const best = pickBestRentableOffer([
+      { id: 5, rentable: true, reliability2: 0.9, dphTotal: null },
+      { id: 6, rentable: true, reliability2: 0.9, dphTotal: 1.5 },
+      { id: 7, rentable: true, reliability2: 0.9, dphTotal: 1.8 },
+    ]);
+    expect(best?.id).toBe(6); // price asc among priced; unpriced last
+  });
+
+  it("non-rentable and empty markets return null", () => {
+    expect(pickBestRentableOffer([{ id: 1, rentable: false, dphTotal: 1 }])).toBeNull();
+    expect(pickBestRentableOffer([])).toBeNull();
+  });
+
+  it("the priced selector still matches the rental selector when everything is priced", () => {
+    // In all-priced markets both selectors name the same offer: the shared
+    // selector stays the rental's primary source; the fallback only fires
+    // when no offer qualifies on price.
+    const offers = [
+      { id: 10, rentable: true, reliability2: 0.9, dphTotal: 1.0 },
+      { id: 30, rentable: true, reliability2: 0.99, dphTotal: 1.5 },
+    ];
+    expect(pickBestRentableOffer(offers)?.id).toBe(pickBestOffer(offers)?.id);
   });
 });
 

@@ -31,6 +31,12 @@ interface Cluster {
   note: string;
   /** Null alongside costHrUsd: new packs cannot be priced for this cluster. */
   packs: Pack[] | null;
+  /**
+   * True when a rentable offer exists even though the quote is unavailable
+   * (an already-paid start needs no sale quote); false = search failed or
+   * nothing rentable is listed, so no start is possible right now.
+   */
+  rentable: boolean;
 }
 interface ModelOpt {
   id: string;
@@ -304,7 +310,12 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       </button>
                       <span className="muted">
                         {quoteUnavailable
-                          ? `Your ${fmt(balance)} of paid time is intact and still starts this cluster — no new purchase is possible now.`
+                          ? cluster.rentable
+                            ? /* rentable-but-unpriced: a paid start genuinely works */
+                              `Your ${fmt(balance)} of paid time is intact and still starts this cluster — no new purchase is possible now.`
+                            : /* no rentable offer / search failed: paid time intact,
+                                 but promise nothing about a start now */
+                              `Your ${fmt(balance)} of paid time is intact. No new purchase is possible and no instance can be rented right now — start may work once the market recovers.`
                           : "One dedicated instance per account — starting a different cluster destroys the current rental (unspent time stays banked)."}
                       </span>
                     </>

@@ -20,6 +20,10 @@ async function fresh() {
   return {
     selectedOfferRateCents: provision.selectedOfferRateCents,
     selectLiveOffer: provision.selectLiveOffer,
+    selectRentableOffer: provision.selectRentableOffer,
+    liveMarketStatus: provision.liveMarketStatus,
+    createInstance: provision.createInstance,
+    VastProvisionError: provision.VastProvisionError,
     SELL_MARKUP: catalog.SELL_MARKUP,
   };
 }
@@ -83,5 +87,72 @@ describe("selectedOfferRateCents (the shared live rate source)", () => {
     );
     const m = await fresh();
     expect(await m.selectedOfferRateCents("rtx4090x4")).toBeNull();
+  });
+});
+
+describe("paid balance on a rentable-but-unpriced market (review r2 MEDIUM fix)", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    process.env.VAST_API_KEY = "test-key";
+  });
+
+  it("a rentable offer with a missing dph_total still RENTS — the quote stays unavailable", async () => {
+    // The exact review case: the market holds one rentable offer whose only
+    // problem is price validity. Quote/purchase remain fail-closed (null),
+    // but a paid-balance start rents the offer — paid time needs no sale
+    // quote (createInstance PUTs /asks/{id} with price: null).
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.includes("/bundles/")) {
+          return bundlesOf([{ id: 30, rentable: 1, reliability2: 0.99, dph_total: null }]);
+        }
+        if (url.includes("/asks/30/")) {
+          return new Response(JSON.stringify({ success: true, new_contract: 777 }), {
+            status: 200,
+          });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      }),
+    );
+    const m = await fresh();
+    expect(await m.selectLiveOffer("rtx4090x4")).toBeNull(); // quote: unavailable
+    expect(await m.selectedOfferRateCents("rtx4090x4")).toBeNull(); // charge: refused
+    // rental: deterministic fallback selects the unpriced offer and rents it
+    expect((await m.selectRentableOffer("rtx4090x4"))?.id).toBe(30);
+    expect(await m.createInstance("rtx4090x4", "k1", "u1")).toBe(777);
+    expect(urls.some((u) => u.includes("/asks/30/"))).toBe(true);
+    // market status tells the UI a start IS possible even at rate null
+    expect(await m.liveMarketStatus("rtx4090x4")).toEqual({ rateCents: null, rentable: true });
+  });
+
+  it("nothing rentable → the start genuinely cannot happen (createInstance refuses)", async () => {
+    // Every offer non-rentable: neither a quote nor a rental exists. This is
+    // the boundary where UI copy must NOT promise a start.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => bundlesOf([{ id: 1, rentable: false, dph_total: 2.0 }])),
+    );
+    const m = await fresh();
+    expect(await m.selectLiveOffer("rtx4090x4")).toBeNull();
+    expect(await m.selectRentableOffer("rtx4090x4")).toBeNull();
+    expect(await m.liveMarketStatus("rtx4090x4")).toEqual({ rateCents: null, rentable: false });
+    await expect(m.createInstance("rtx4090x4", "k1", "u1")).rejects.toThrow(/no rentable offers/);
+  });
+
+  it("search failure → reports not rentable; the start fails until the market answers", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("upstream 500", { status: 500 })),
+    );
+    const m = await fresh();
+    // Unknown market: rateCents null AND rentable false — no start promise.
+    expect(await m.liveMarketStatus("rtx4090x4")).toEqual({ rateCents: null, rentable: false });
+    await expect(m.createInstance("rtx4090x4", "k1", "u1")).rejects.toThrow(
+      m.VastProvisionError,
+    );
   });
 });

@@ -1,4 +1,5 @@
 import { getDb, newId, type DbStmt } from "@/lib/db";
+import { creditStatements } from "@/lib/ledger";
 import { logger } from "@/lib/logger";
 import { priceUsdCents, secondsForBlock, tierFor } from "@/lib/pricing";
 import { clusterById, packUsdCentsFromRate } from "@/lib/gpu/catalog";
@@ -143,29 +144,19 @@ export async function confirmPurchase(
     },
   ];
   if (status === "confirmed") {
-    // Per-GPU packs credit the cluster balance; shared blocks the account pool.
+    // The ledger owns the balance move and its audit row; purchase
+    // confirmation only composes them into its own status-flip batch.
+    const balance = purchase.cluster_id
+      ? ({ kind: "pack", clusterId: purchase.cluster_id } as const)
+      : ({ kind: "account" } as const);
     stmts.push(
-      purchase.cluster_id
-        ? {
-            sql: `INSERT INTO gpu_balances (user_id, cluster_id, balance_seconds) VALUES (?,?,?)
-                  ON CONFLICT(user_id, cluster_id) DO UPDATE SET balance_seconds = balance_seconds + excluded.balance_seconds`,
-            params: [purchase.user_id, purchase.cluster_id, purchase.seconds],
-          }
-        : {
-            sql: "UPDATE users SET balance_seconds = balance_seconds + ? WHERE id = ?",
-            params: [purchase.seconds, purchase.user_id],
-          },
-      {
-        sql: "INSERT INTO credit_txns (id, user_id, delta_seconds, reason, ref, created_at) VALUES (?,?,?,?,?,?)",
-        params: [
-          newId("txn"),
-          purchase.user_id,
-          purchase.seconds,
-          purchase.cluster_id ? "gpu_purchase" : `purchase:${purchase.id}`,
-          purchase.cluster_id ? `gpu:${purchase.cluster_id}:${purchase.id}` : webhookUuid,
-          Date.now(),
-        ],
-      },
+      ...creditStatements(
+        purchase.user_id,
+        balance,
+        purchase.seconds,
+        purchase.cluster_id ? "gpu_purchase" : `purchase:${purchase.id}`,
+        purchase.cluster_id ? `gpu:${purchase.cluster_id}:${purchase.id}` : webhookUuid,
+      ),
     );
   }
   const results = await db.batch(stmts);

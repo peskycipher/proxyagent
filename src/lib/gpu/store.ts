@@ -8,6 +8,11 @@
  */
 
 import { getDb, newId } from "@/lib/db";
+import {
+  balanceOf as ledgerBalance,
+  credit as ledgerCredit,
+  debitStatements,
+} from "@/lib/ledger";
 
 export type PodState = "off" | "starting" | "running";
 
@@ -42,34 +47,21 @@ export async function gpuBalances(userId: string): Promise<Record<string, number
   return Object.fromEntries(rows.map((r) => [r.cluster_id, r.balance_seconds]));
 }
 
-/** Atomically add purchased seconds to a cluster balance (idempotent-safe upsert). */
+/** Add purchased seconds to a cluster pack through the ledger. */
 export async function creditGpu(
   userId: string,
   clusterId: string,
   seconds: number,
   ref: string,
 ): Promise<void> {
-  if (!Number.isInteger(seconds) || seconds <= 0) throw new Error("credit delta must be a positive integer");
-  const now = Date.now();
-  await (await getDb()).batch([
-    {
-      sql: `INSERT INTO gpu_balances (user_id, cluster_id, balance_seconds) VALUES (?,?,?)
-            ON CONFLICT(user_id, cluster_id) DO UPDATE SET balance_seconds = balance_seconds + excluded.balance_seconds`,
-      params: [userId, clusterId, seconds],
-    },
-    {
-      sql: "INSERT INTO credit_txns (id, user_id, delta_seconds, reason, ref, created_at) VALUES (?,?,?,?,?,?)",
-      params: [newId("txn"), userId, seconds, "gpu_purchase", `gpu:${clusterId}:${ref}`, now],
-    },
-  ]);
+  await ledgerCredit(userId, { kind: "pack", clusterId }, seconds, "gpu_purchase", `gpu:${clusterId}:${ref}`);
 }
 
 /**
  * Debit consumed uptime, clamped at the remaining balance (a tick that
  * outlasts the balance bills exactly what was left, never overdrafts).
  * Returns the seconds actually billed — 0 when a concurrent debit took the
- * balance first (the guard makes the write a no-op; the winner billed this
- * window and advanced the clock).
+ * balance first or nothing was left.
  */
 export async function debitGpu(
   userId: string,
@@ -78,21 +70,12 @@ export async function debitGpu(
   ref: string,
 ): Promise<number> {
   if (!Number.isInteger(seconds) || seconds <= 0) return 0;
-  const db = await getDb();
-  const bal = await gpuBalance(userId, clusterId);
-  const billed = Math.min(bal, seconds);
+  const balance = { kind: "pack", clusterId } as const;
+  const billed = Math.min(await ledgerBalance(userId, balance), seconds);
   if (billed <= 0) return 0;
-  const res = await db.batch([
-    {
-      sql: "INSERT INTO credit_txns (id, user_id, delta_seconds, reason, ref, created_at) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM gpu_balances WHERE user_id = ? AND cluster_id = ? AND balance_seconds >= ?)",
-      params: [newId("txn"), userId, -billed, "gpu_uptime", ref, Date.now(), userId, clusterId, billed],
-    },
-    {
-      sql: "UPDATE gpu_balances SET balance_seconds = balance_seconds - ? WHERE user_id = ? AND cluster_id = ? AND balance_seconds >= ?",
-      params: [billed, userId, clusterId, billed],
-    },
-  ]);
-  return (res[0]?.changes ?? 0) > 0 ? billed : 0;
+  const { statements, guardIndex } = debitStatements(userId, balance, billed, "gpu_uptime", ref);
+  const res = await (await getDb()).batch(statements);
+  return (res[guardIndex]?.changes ?? 0) > 0 ? billed : 0;
 }
 
 // ---------------------------------------------------------------- user_pods --

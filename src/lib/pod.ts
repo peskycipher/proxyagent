@@ -1,5 +1,5 @@
 import { podControl } from "@/lib/pod/control";
-import { llamaHealthy } from "@/lib/pod/backend";
+import { llamaHealthy } from "@/lib/vast";
 import { track } from "@/lib/telemetry";
 
 /**
@@ -25,7 +25,7 @@ export async function ensurePodUp(
   onStatus?: (msg: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  touchPodActivity();
+  void podControl().touchActivity();
   const result = await podControl().ensureRunning();
   if (result === "error") {
     track("pod.ensure_failed", { "app.pod.error": "pod_in_error_state" });
@@ -77,22 +77,6 @@ export async function ensureLlamaHealthy(
     onStatus?.("model_loading");
     await sleep(3000);
   }
-}
-
-/** Records activity (and refreshes the idle alarm via the controller). */
-export function touchPodActivity(): void {
-  void podControl().touchActivity();
-}
-
-/** Register/refresh/release this user's stream lease with the controller. */
-export function beginPodStream(userId: string): void {
-  void podControl().beginStream(userId);
-}
-export function renewPodStream(userId: string): void {
-  void podControl().renewStream(userId);
-}
-export function endPodStream(userId: string): void {
-  void podControl().endStream(userId);
 }
 
 function sleep(ms: number): Promise<void> {

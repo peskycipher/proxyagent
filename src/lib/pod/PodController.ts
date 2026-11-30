@@ -1,6 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { getPod, startPod, stopPod, isConflict, llamaHealthy } from "./backend";
-import { configured as vastConfigured } from "@/lib/vast";
+import { getPod, startPod, stopPod, isConflict, llamaHealthy, configured as vastConfigured } from "@/lib/vast";
 import { hasSharedLifecycle } from "@/lib/provider";
 import type { BackendEvent } from "../vast-events";
 import { logger } from "@/lib/logger";

@@ -20,7 +20,7 @@ vi.mock("cloudflare:workers", () => {
   return { DurableObject: DurableObjectStub };
 });
 
-vi.mock("@/lib/pod/backend", () => ({
+vi.mock("@/lib/vast", () => ({
   getPod: vi.fn(),
   startPod: vi.fn(),
   stopPod: vi.fn(),
@@ -33,7 +33,7 @@ vi.mock("@/lib/pod/backend", () => ({
 vi.mock("@/lib/provider", () => ({ hasSharedLifecycle: () => true }));
 
 import { PodController } from "@/lib/pod/PodController";
-import { stopPod } from "@/lib/pod/backend";
+import { stopPod } from "@/lib/vast";
 import { STREAM_LEASE_TTL_MS } from "@/lib/pod/logic";
 
 function fakeCtx() {

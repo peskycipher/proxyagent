@@ -18,7 +18,7 @@ vi.mock("cloudflare:workers", () => {
   return { DurableObject: DurableObjectStub };
 });
 
-vi.mock("@/lib/pod/backend", () => ({
+vi.mock("@/lib/vast", () => ({
   getPod: vi.fn(),
   startPod: vi.fn(),
   stopPod: vi.fn(),
@@ -27,7 +27,7 @@ vi.mock("@/lib/pod/backend", () => ({
 }));
 
 import { PodController } from "@/lib/pod/PodController";
-import { getPod, llamaHealthy, startPod } from "@/lib/pod/backend";
+import { getPod, llamaHealthy, startPod } from "@/lib/vast";
 
 const RUNNING = { status: "RUNNING", actions: ["stop"], runtimeStatus: null };
 const EXITED = { status: "EXITED", actions: ["start"], runtimeStatus: null };

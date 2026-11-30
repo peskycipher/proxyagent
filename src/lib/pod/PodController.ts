@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { getPod, startPod, stopPod, isConflict, llamaHealthy } from "./backend";
+import { configured as vastConfigured } from "@/lib/vast";
+import { hasSharedLifecycle } from "@/lib/provider";
 import type { BackendEvent } from "../vast-events";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
@@ -48,6 +50,13 @@ export class PodController extends DurableObject {
 
   private async restoreAlarm(): Promise<void> {
     try {
+      // Modal (and a static direct endpoint) has no pod to idle-stop. Drop a
+      // stale alarm left by a previous vast/runpod deployment instead of
+      // waking up to call a provider this deployment no longer serves.
+      if (!hasSharedLifecycle()) {
+        await this.ctx.storage.deleteAlarm();
+        return;
+      }
       const last = await this.ctx.storage.get<number>("lastActivityAt");
       const armed = await this.ctx.storage.getAlarm();
       if (last !== undefined && armed === null) {
@@ -140,6 +149,9 @@ export class PodController extends DurableObject {
    * no 10s window of stale "RUNNING" trust after vast knows it's down.
    */
   async saveVastEvent(e: BackendEvent): Promise<void> {
+    // Account-wide vast webhooks keep arriving after the cutover; only a
+    // deployment that actually serves a vast instance may feed the pill.
+    if (!vastConfigured()) return;
     await this.ctx.storage.put("backendEvent", e);
     if (e.state !== "live") await this.ctx.storage.delete("statusCache");
   }
@@ -154,22 +166,23 @@ export class PodController extends DurableObject {
    * llama-server. Unknown (no event seen yet) → null; UI hides the pill.
    */
   async backendStatus(): Promise<BackendEvent | null> {
+    // No vast instance behind this deployment (Modal, runpod, static direct):
+    // the pill's truth is llama-server health, never a stored vast event.
+    if (!vastConfigured()) {
+      const healthy = await this.probeHealth();
+      return {
+        state: healthy ? "live" : "idle",
+        detail: healthy ? "model server online" : "model server idle",
+        notifType: "health_probe",
+        at: Date.now(),
+      };
+    }
     const e = await this.ctx.storage.get<BackendEvent>("backendEvent");
     if (!e) return null;
     if (e.state === "live" && Date.now() - e.at < BACKEND_EVENT_FRESH_MS) return e;
 
-    const now = Date.now();
-    if (now - this.backendProbe.at >= BACKEND_PROBE_TTL_MS) {
-      let healthy = false;
-      try {
-        healthy = await llamaHealthy();
-      } catch {
-        healthy = false;
-      }
-      this.backendProbe = { at: now, healthy };
-    }
-    if (this.backendProbe.healthy) {
-      const live: BackendEvent = { state: "live", detail: "instance online", notifType: "health_probe", at: now };
+    if (await this.probeHealth()) {
+      const live: BackendEvent = { state: "live", detail: "instance online", notifType: "health_probe", at: Date.now() };
       await this.ctx.storage.put("backendEvent", live);
       return live;
     }
@@ -177,6 +190,20 @@ export class PodController extends DurableObject {
   }
 
   private backendProbe: { at: number; healthy: boolean } = { at: 0, healthy: false };
+
+  /** Cached llama-server health probe (heartbeat bursts share one call). */
+  private async probeHealth(): Promise<boolean> {
+    if (Date.now() - this.backendProbe.at >= BACKEND_PROBE_TTL_MS) {
+      let healthy = false;
+      try {
+        healthy = await llamaHealthy();
+      } catch {
+        healthy = false;
+      }
+      this.backendProbe = { at: Date.now(), healthy };
+    }
+    return this.backendProbe.healthy;
+  }
 
   async beginStream(userId: string): Promise<void> {
     await this.ctx.storage.put(`${LEASE_PREFIX}${userId}`, Date.now() + STREAM_LEASE_TTL_MS);
@@ -197,6 +224,7 @@ export class PodController extends DurableObject {
 
   /** Idle stop. Alarms fire even with zero traffic. */
   async alarm(): Promise<void> {
+    if (!hasSharedLifecycle()) return;
     const now = Date.now();
 
     // Sweep expired leases, count the live ones.

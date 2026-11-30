@@ -31,9 +31,15 @@ export function isConflict(e: unknown): boolean {
   return e instanceof VastError && (e.status === 409 || e.status === 400);
 }
 
-/** The direct provider gains lifecycle when a vast instance is configured. */
+/**
+ * The vast pod client drives the shared box only on the "direct" provider.
+ * Modal and runpod deployments may still carry VAST_* secrets; they must not
+ * start, stop, or webhook-track a vast instance they no longer serve.
+ */
 export function configured(): boolean {
-  return process.env.MODEL_PROVIDER !== "runpod" && !!process.env.VAST_API_KEY && !!process.env.VAST_INSTANCE_ID;
+  const provider = process.env.MODEL_PROVIDER;
+  if (provider === "runpod" || provider === "modal") return false;
+  return !!process.env.VAST_API_KEY && !!process.env.VAST_INSTANCE_ID;
 }
 
 function apiKey(): string {

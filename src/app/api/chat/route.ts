@@ -220,11 +220,11 @@ export async function POST(req: Request) {
               assistantContent += delta.content;
               send("token", { text: delta.content });
             } else if (delta.reasoning_content && !sentThinking) {
-              // The new box (vast instance 54266365) serves Qwen3 with
-              // enable_thinking + --reasoning-effort xhigh, so replies open
-              // with (possibly minutes of) reasoning_content deltas before
-              // the first content token. Show one status line so the wait
-              // reads as activity; never persist reasoning into the message.
+              // The Modal qwen38 server (Qwen3.8-Flash-Next) answers with
+              // thinking enabled, so replies can open with reasoning_content
+              // deltas before the first content token. Show one status line so
+              // the wait reads as activity; never persist reasoning into the
+              // message.
               sentThinking = true;
               send("status", { status: "model is thinking" });
             }

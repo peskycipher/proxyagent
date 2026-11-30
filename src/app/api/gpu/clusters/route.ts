@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { CLUSTERS, packUsdCentsFromRate } from "@/lib/gpu/catalog";
-import { TIERS } from "@/lib/pricing";
-import { selectedOfferRateCents } from "@/lib/gpu/provision";
+import { CLUSTERS } from "@/lib/gpu/catalog";
+import { quoteCluster } from "@/lib/gpu/provision";
 import { clustersForModel, offeredModel } from "@/lib/offered-models";
 
 /**
@@ -28,9 +27,9 @@ export async function GET(req: Request) {
 
   const clusters = await Promise.all(
     clustersForModel(model).map(async (c) => {
-      // One rate source with the purchase charge (selectedOfferRateCents),
-      // so the price shown is the price paid.
-      const cents = await selectedOfferRateCents(c.id);
+      // One quote source with the purchase charge, so the price shown is the
+      // price paid.
+      const quote = await quoteCluster(c.id);
       return {
         id: c.id,
         gpuName: c.gpuName,
@@ -41,13 +40,10 @@ export async function GET(req: Request) {
         estTokS: c.estTokS,
         note: c.note,
         /** Null = no qualifying live price ("Price unavailable"). */
-        rateHrUsd: cents === null ? null : cents / 100,
+        rateHrUsd: quote.rateCents === null ? null : quote.rateCents / 100,
         /** Null alongside rateHrUsd: the per-GPU time blocks are unpriced. */
-        tiers: cents === null ? null : TIERS.map((t) => ({
-          hours: t.hours,
-          discount: t.discount,
-          cents: packUsdCentsFromRate(cents, t.hours),
-        })),
+        tiers: quote.packs,
+        rentable: quote.rentable,
       };
     }),
   );

@@ -33,7 +33,7 @@ vi.mock("@/lib/gpu/provision", () => ({
   gpuRentalsEnabled: () => true,
   searchOffers: vi.fn(),
   selectLiveOffer: vi.fn(async () => null),
-  selectedOfferRateCents: vi.fn(async () => null),
+  quoteCluster: vi.fn(async (clusterId: string) => ({ clusterId, rateCents: null, packs: null, rentable: false })),
   createInstance: vi.fn(),
   destroyInstance: vi.fn(),
   getInstance: vi.fn(async () => ({

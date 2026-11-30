@@ -22,6 +22,8 @@ import {
   pickBestOffer,
   pickBestRentableOffer,
   sellRateCentsFromDph,
+  quoteFromRate,
+  type ClusterQuote,
   type VastOffer,
 } from "./catalog";
 import { ONSTARTUP_SCRIPT } from "./onstartup-script";
@@ -132,57 +134,25 @@ export async function selectRentableOffer(clusterId: string): Promise<VastOffer 
 }
 
 /**
- * THE per-GPU rate source: the selected offer's live dph_total plus the
- * platform margin (sellRateCentsFromDph — ×1.2 applied directly to
- * dph_total, never scaled by the cluster GPU count), in whole USD cents.
- * Returns null when no qualifying priced offer exists or the search fails —
- * callers MUST represent that as unreachable/unavailable pricing, never a
- * catalog estimate. One source for the price the portal shows, the price
- * the My-GPU modal shows and the price a purchase charges
- * (/api/gpu/clusters, /api/gpu/options and createPurchase all call this).
+ * The priced answer for a cluster, in the shape every caller quotes.
+ *
+ * This is the ONE live-market read behind the portal's price, the My-GPU
+ * modal's price, and the price a purchase charges. A search failure and an
+ * unpriced market both answer "unavailable" (rateCents null), never a
+ * catalogue estimate.
  */
-export async function selectedOfferRateCents(clusterId: string): Promise<number | null> {
+export async function quoteCluster(clusterId: string): Promise<ClusterQuote> {
+  let offers: VastOffer[];
   try {
-    const best = await selectLiveOffer(clusterId);
-    if (!best || best.dphTotal == null) return null;
-    return sellRateCentsFromDph(best.dphTotal);
+    offers = await searchOffers(clusterId);
   } catch {
-    return null; // search failure is the same "unavailable" state, never an estimate
+    return quoteFromRate(clusterId, null, false);
   }
-}
-
-export interface LiveMarketStatus {
-  /** Pack rate in USD cents, null when no qualifying priced offer or search failure. */
-  rateCents: number | null;
-  /**
-   * True when the search succeeded and at least one rentable offer exists —
-   * an already-paid start CAN rent now even when rateCents is null (unpriced
-   * offers are rentable; false means a start genuinely cannot rent and the
-   * UI copy must not promise one).
-   */
-  rentable: boolean;
-}
-
-/**
- * One read of the live market answering BOTH quote questions: is there a
- * price for a new pack, and is there an instance for a paid start.
- * Quotes/charges use the priced selection only (fail-closed, no estimate);
- * `rentable` distinguishes "rentable but unpriced" from "nothing to rent /
- * search failed" (search failure also reports rentable: false — unknown
- * market, no promise of a start).
- */
-export async function liveMarketStatus(clusterId: string): Promise<LiveMarketStatus> {
-  try {
-    const offers = await searchOffers(clusterId);
-    const priced = pickBestOffer(offers);
-    return {
-      rateCents:
-        priced && priced.dphTotal != null ? sellRateCentsFromDph(priced.dphTotal) : null,
-      rentable: pickBestRentableOffer(offers) !== null,
-    };
-  } catch {
-    return { rateCents: null, rentable: false };
-  }
+  const priced = pickBestOffer(offers);
+  const rateCents =
+    priced && priced.dphTotal != null ? sellRateCentsFromDph(priced.dphTotal) : null;
+  const rentable = pickBestRentableOffer(offers) !== null;
+  return quoteFromRate(clusterId, rateCents, rentable);
 }
 
 export interface InstanceInfo {

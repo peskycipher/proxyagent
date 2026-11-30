@@ -2,8 +2,8 @@ import { getDb, newId, type DbStmt } from "@/lib/db";
 import { creditStatements } from "@/lib/ledger";
 import { logger } from "@/lib/logger";
 import { priceUsdCents, secondsForBlock, tierFor } from "@/lib/pricing";
-import { clusterById, packUsdCentsFromRate } from "@/lib/gpu/catalog";
-import { selectedOfferRateCents } from "@/lib/gpu/provision";
+import { clusterById } from "@/lib/gpu/catalog";
+import { quoteCluster } from "@/lib/gpu/provision";
 
 export interface PurchaseRow {
   id: string;
@@ -41,25 +41,27 @@ export async function createPurchase(
 ): Promise<PurchaseRow> {
   tierFor(hours); // throws for unknown block sizes
   if (clusterId && !clusterById(clusterId)) throw new Error(`Unknown cluster: ${clusterId}`);
-  // The charge uses the same live rate the portal and modal displayed
-  // (selectedOfferRateCents is the ONE rate source). Seconds may pass
-  // between display and purchase, so the price may move with the market;
+  // The charge uses the same quote the portal and modal displayed. Seconds may
+  // pass between display and purchase, so the price may move with the market;
   // the confirmation always shows this server-calculated amount. When the
-  // market is unpriced the rate is null and the purchase is refused —
+  // market is unpriced the quote carries no rate and the purchase is refused —
   // BEFORE any insert, so nothing is created and nothing is charged off a
-  // catalog estimate.
-  const clusterRateCents = clusterId ? await selectedOfferRateCents(clusterId) : null;
-  if (clusterId && clusterRateCents === null) {
+  // catalogue estimate.
+  const quote = clusterId ? await quoteCluster(clusterId) : null;
+  if (quote && quote.rateCents === null) {
     throw new GpuPriceUnavailableError(`no live GPU price for ${clusterId} right now`);
   }
-  const rateCents: number | null = clusterId ? (clusterRateCents as number) : null;
+  // The pack price comes from the quote's own pack list, so the amount charged
+  // is literally the amount shown.
+  const rateCents = quote?.rateCents ?? null;
   const row: PurchaseRow = {
     id: newId("pur"),
     user_id: userId,
     coin,
     address_in: null,
     seconds: secondsForBlock(hours),
-    amount_usd_cents: rateCents !== null ? packUsdCentsFromRate(rateCents, hours) : priceUsdCents(hours),
+    amount_usd_cents:
+      quote?.packs?.find((p) => p.hours === hours)?.cents ?? priceUsdCents(hours),
     status: "pending",
     created_at: Date.now(),
     confirmed_at: null,

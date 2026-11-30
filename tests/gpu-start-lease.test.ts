@@ -22,7 +22,20 @@ vi.mock("@/lib/gpu/provision", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/gpu/provision")>();
   return {
     ...actual,
-    selectedOfferRateCents: async () => 192,
+    quoteCluster: async () => ({
+      clusterId: "rtx4090x4",
+      rateCents: 192,
+      packs: [
+        { hours: 1, discount: 0, cents: 192 },
+        { hours: 3, discount: 0, cents: 576 },
+        { hours: 6, discount: 0, cents: 1152 },
+        { hours: 12, discount: 0, cents: 2304 },
+        { hours: 24, discount: 0.05, cents: 4378 },
+        { hours: 72, discount: 0.1, cents: 12442 },
+        { hours: 120, discount: 0.15, cents: 19584 },
+      ],
+      rentable: true,
+    }),
     createInstance: (...args: unknown[]) => fakeCreate(...(args as [])) as Promise<number>,
     destroyInstance: (...args: unknown[]) => fakeDestroy(...(args as [])) as Promise<void>,
   };

@@ -11,7 +11,15 @@ vi.mock("@/lib/gpu/autorent", () => ({ fireAutoRent: fireAutoRentMock }));
 // cents): the reconcile flow never depends on the vast market itself.
 vi.mock("@/lib/gpu/provision", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/gpu/provision")>();
-  return { ...actual, selectedOfferRateCents: async () => 192 };
+  return {
+    ...actual,
+    quoteCluster: async (clusterId: string) => ({
+      clusterId,
+      rateCents: 192,
+      packs: [{ hours: 12, discount: 0, cents: 2304 }],
+      rentable: true,
+    }),
+  };
 });
 
 const TMP = path.join(process.cwd(), "data", "test-reconcile.db");

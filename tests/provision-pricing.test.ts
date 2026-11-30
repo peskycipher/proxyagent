@@ -18,10 +18,9 @@ async function fresh() {
   const provision = await import("@/lib/gpu/provision");
   const catalog = await import("@/lib/gpu/catalog");
   return {
-    selectedOfferRateCents: provision.selectedOfferRateCents,
+    quoteCluster: provision.quoteCluster,
     selectLiveOffer: provision.selectLiveOffer,
     selectRentableOffer: provision.selectRentableOffer,
-    liveMarketStatus: provision.liveMarketStatus,
     createInstance: provision.createInstance,
     VastProvisionError: provision.VastProvisionError,
     SELL_MARKUP: catalog.SELL_MARKUP,
@@ -37,7 +36,7 @@ afterEach(() => {
   delete process.env.VAST_API_KEY;
 });
 
-describe("selectedOfferRateCents (the shared live rate source)", () => {
+describe("quoteCluster (the shared live rate source)", () => {
   beforeEach(() => {
     vi.resetModules();
     process.env.VAST_API_KEY = "test-key";
@@ -57,9 +56,12 @@ describe("selectedOfferRateCents (the shared live rate source)", () => {
     const m = await fresh();
     // reliability 0.99 wins over the cheaper 0.9; 1.5 beats 2.0 on price —
     // NOT the bare minimum (1.0) the old quote path picked. 1.5 × 1.2 = 1.8.
-    expect(await m.selectedOfferRateCents("rtx4090x4")).toBe(
-      Math.round(1.5 * 100 * m.SELL_MARKUP),
-    );
+    const quote = await m.quoteCluster("rtx4090x4");
+    expect(quote.rateCents).toBe(Math.round(1.5 * 100 * m.SELL_MARKUP));
+    // The packs are priced from that same rate, so the charge cannot drift.
+    for (const pack of quote.packs ?? []) {
+      expect(pack.cents).toBeGreaterThan(0);
+    }
     // the rental path selects exactly this offer
     expect((await m.selectLiveOffer("rtx4090x4"))?.id).toBe(30);
   });
@@ -76,7 +78,9 @@ describe("selectedOfferRateCents (the shared live rate source)", () => {
       ),
     );
     const m = await fresh();
-    expect(await m.selectedOfferRateCents("rtx4090x4")).toBeNull();
+    const quote = await m.quoteCluster("rtx4090x4");
+    expect(quote.rateCents).toBeNull();
+    expect(quote.packs).toBeNull(); // unpriced: no pack can be bought
     expect(await m.selectLiveOffer("rtx4090x4")).toBeNull();
   });
 
@@ -86,7 +90,9 @@ describe("selectedOfferRateCents (the shared live rate source)", () => {
       vi.fn(async () => new Response("upstream 500", { status: 500 })),
     );
     const m = await fresh();
-    expect(await m.selectedOfferRateCents("rtx4090x4")).toBeNull();
+    const quote = await m.quoteCluster("rtx4090x4");
+    expect(quote.rateCents).toBeNull();
+    expect(quote.rentable).toBe(false); // search failed: nothing to rent
   });
 });
 
@@ -120,13 +126,15 @@ describe("paid balance on a rentable-but-unpriced market (review r2 MEDIUM fix)"
     );
     const m = await fresh();
     expect(await m.selectLiveOffer("rtx4090x4")).toBeNull(); // quote: unavailable
-    expect(await m.selectedOfferRateCents("rtx4090x4")).toBeNull(); // charge: refused
+    const quote = await m.quoteCluster("rtx4090x4");
+    expect(quote.rateCents).toBeNull(); // charge: refused
+    expect(quote.packs).toBeNull();
     // rental: deterministic fallback selects the unpriced offer and rents it
     expect((await m.selectRentableOffer("rtx4090x4"))?.id).toBe(30);
     expect(await m.createInstance("rtx4090x4", "k1", "u1")).toBe(777);
     expect(urls.some((u) => u.includes("/asks/30/"))).toBe(true);
-    // market status tells the UI a start IS possible even at rate null
-    expect(await m.liveMarketStatus("rtx4090x4")).toEqual({ rateCents: null, rentable: true });
+    // the quote tells the UI a start IS possible even at rate null
+    expect(quote.rentable).toBe(true);
   });
 
   it("nothing rentable → the start genuinely cannot happen (createInstance refuses)", async () => {
@@ -139,7 +147,9 @@ describe("paid balance on a rentable-but-unpriced market (review r2 MEDIUM fix)"
     const m = await fresh();
     expect(await m.selectLiveOffer("rtx4090x4")).toBeNull();
     expect(await m.selectRentableOffer("rtx4090x4")).toBeNull();
-    expect(await m.liveMarketStatus("rtx4090x4")).toEqual({ rateCents: null, rentable: false });
+    const quote = await m.quoteCluster("rtx4090x4");
+    expect(quote.rateCents).toBeNull();
+    expect(quote.rentable).toBe(false);
     await expect(m.createInstance("rtx4090x4", "k1", "u1")).rejects.toThrow(/no rentable offers/);
   });
 
@@ -150,7 +160,9 @@ describe("paid balance on a rentable-but-unpriced market (review r2 MEDIUM fix)"
     );
     const m = await fresh();
     // Unknown market: rateCents null AND rentable false — no start promise.
-    expect(await m.liveMarketStatus("rtx4090x4")).toEqual({ rateCents: null, rentable: false });
+    const quote = await m.quoteCluster("rtx4090x4");
+    expect(quote.rateCents).toBeNull();
+    expect(quote.rentable).toBe(false);
     await expect(m.createInstance("rtx4090x4", "k1", "u1")).rejects.toThrow(
       m.VastProvisionError,
     );

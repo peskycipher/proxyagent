@@ -101,6 +101,53 @@ export function packUsdCentsFromRate(rateCents: number, hours: number): number {
   return Math.floor((net + 5000) / 10000); // round half-up, integer math
 }
 
+/**
+ * The priced answer for one cluster: what it costs now, what the packs cost,
+ * and whether anything can be rented. One shape for every caller, so the
+ * portal, the My-GPU modal, and the purchase charge cannot quote differently.
+ *
+ * `rateCents === null` means no qualifying live price (unpriced market or a
+ * failed search): packs are null and the UI shows "Price unavailable", never a
+ * catalogue estimate. `rentable` stays independent of price, because a paid
+ * balance can start an unpriced-but-rentable offer.
+ */
+export interface ClusterQuote {
+  clusterId: string;
+  /** Sell rate in whole USD cents per hour, or null when unavailable. */
+  rateCents: number | null;
+  /** Pack prices at this rate, or null alongside a null rate. */
+  packs: PackQuote[] | null;
+  /** True when at least one offer can be rented right now. */
+  rentable: boolean;
+}
+
+export interface PackQuote {
+  hours: number;
+  discount: number;
+  cents: number;
+}
+
+/** Build a quote from a live rate and rentability, or an unavailable one. */
+export function quoteFromRate(
+  clusterId: string,
+  rateCents: number | null,
+  rentable: boolean,
+): ClusterQuote {
+  return {
+    clusterId,
+    rateCents,
+    packs:
+      rateCents === null
+        ? null
+        : TIERS.map((t) => ({
+            hours: t.hours,
+            discount: t.discount,
+            cents: packUsdCentsFromRate(rateCents, t.hours),
+          })),
+    rentable,
+  };
+}
+
 /** Seconds of dedicated instance time in a pack. */
 export function packSeconds(hours: number): number {
   return secondsForBlock(hours);

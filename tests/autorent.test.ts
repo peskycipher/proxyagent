@@ -48,7 +48,20 @@ vi.mock("@/lib/gpu/provision", async (importOriginal) => {
   return {
     ...actual,
     gpuRentalsEnabled: () => fakeRentals.enabled,
-    selectedOfferRateCents: async () => 192,
+    quoteCluster: async () => ({
+      clusterId: "rtx4090x4",
+      rateCents: 192,
+      packs: [
+        { hours: 1, discount: 0, cents: 192 },
+        { hours: 3, discount: 0, cents: 576 },
+        { hours: 6, discount: 0, cents: 1152 },
+        { hours: 12, discount: 0, cents: 2304 },
+        { hours: 24, discount: 0.05, cents: 4378 },
+        { hours: 72, discount: 0.1, cents: 12442 },
+        { hours: 120, discount: 0.15, cents: 19584 },
+      ],
+      rentable: true,
+    }),
   };
 });
 

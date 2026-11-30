@@ -1,18 +1,16 @@
 import { NextResponse } from "next/server";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { packUsdCentsFromRate } from "@/lib/gpu/catalog";
-import { TIERS } from "@/lib/pricing";
 import { acceptedCoins } from "@/lib/gateway";
 import { gpuBalances } from "@/lib/gpu/store";
 import { statusWithBalance } from "@/lib/gpu/lifecycle";
-import { gpuRentalsEnabled, liveMarketStatus } from "@/lib/gpu/provision";
+import { gpuRentalsEnabled, quoteCluster } from "@/lib/gpu/provision";
 import { listOfferedModels, clustersForModel } from "@/lib/offered-models";
 
 /**
  * GET /api/gpu/options — everything the My-GPU modal renders in one call.
  * Same model list as the portal (offered models) and the same clusters per
- * model (clustersForModel) at the same live-priced rate (liveMarketStatus)
- * — the modal cannot quote different prices from the portal. A null
+ * model (clustersForModel) from the same quote (quoteCluster) — the modal
+ * cannot quote different prices from the portal. A null
  * costHrUsd means no qualifying live price: the modal shows "Price
  * unavailable" and new packs cannot be bought. When no price exists,
  * `rentable` distinguishes what a paid balance CAN still do: true = a
@@ -29,28 +27,24 @@ export async function GET() {
     offered.map(async (m) => {
       const clusters = await Promise.all(
         clustersForModel(m).map(async (c) => {
-          const { rateCents: cents, rentable } = await liveMarketStatus(c.id);
+          const quote = await quoteCluster(c.id);
           return {
             id: c.id,
             gpuName: c.gpuName,
             numGpus: c.numGpus,
             gpuRamGb: c.gpuRamGb * c.numGpus, // total, as the portal shows
             /** Null = no qualifying live price ("Price unavailable"). */
-            costHrUsd: cents === null ? null : cents / 100,
+            costHrUsd: quote.rateCents === null ? null : quote.rateCents / 100,
             estTokS: c.estTokS,
             note: c.note,
             /** Null alongside costHrUsd: new packs cannot be priced. */
-            packs: cents === null ? null : TIERS.map((t) => ({
-              hours: t.hours,
-              discount: t.discount,
-              usdCents: packUsdCentsFromRate(cents, t.hours),
-            })),
+            packs: quote.packs,
             /**
              * True when a rentable offer exists (a paid balance can start its
              * instance even at costHrUsd null); false when nothing rentable
-             * is listed or the search failed — no start is possible now.
+             * is listed or the search failed.
              */
-            rentable: cents === null ? rentable : true,
+            rentable: quote.rentable,
           };
         }),
       );

@@ -4,6 +4,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
+- **`CODING_STANDARDS.md`** at the repo root, before reviewing a diff. It holds the judgement calls a check cannot enforce (mutation-test new tests, assert values not source strings, the module/seam vocabulary, money-and-destruction copy). Mechanical rules live in `tsconfig.json` and CI instead.
 - **`GLOSSARY.md`** at the repo root, or
 - **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.

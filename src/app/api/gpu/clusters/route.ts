@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { CLUSTERS } from "@/lib/gpu/catalog";
 import { quoteCluster } from "@/lib/gpu/provision";
 import { clustersForModel, offeredModel } from "@/lib/offered-models";
 

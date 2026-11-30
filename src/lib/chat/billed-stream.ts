@@ -78,13 +78,19 @@ export async function persistAssistantMessage(
 /**
  * Request prelude both billing routes share: one stream per account (TTL
  * lock), and at least one credited second. Returns the refusal response to
- * send, or the account balance when the caller may proceed (lock held).
+ * send, or the balance that pays for the stream when the caller may proceed
+ * (lock held).
+ *
+ * The balance source is the rental target, resolved once by the caller and
+ * handed in whole. It used to be an optional number, which meant omitting it
+ * silently gated a dedicated user on their empty shared account while their
+ * pack was fully paid; passing the target instead makes that unrepresentable.
  */
 export async function billedStreamGate(
   source: BilledSource,
   userId: string,
-  /** Dedicated-instance owners gate on their gpu_balances instead. */
-  dedicatedBalance?: number,
+  /** The user's running rental, or null when the shared model serves them. */
+  target: DedicatedTarget | null,
 ): Promise<Response | { balance: number; lease: ChatLockLease }> {
   const lease = await acquireChatLock(userId);
   if (!lease) {
@@ -97,7 +103,7 @@ export async function billedStreamGate(
       { status: 429 },
     );
   }
-  const balance = dedicatedBalance ?? (await balanceSeconds(userId));
+  const balance = target ? target.balanceSeconds : await balanceSeconds(userId);
   if (balance < 1) {
     track(`${source}.rejected`, {
       "app.user.id": userId,
@@ -273,7 +279,7 @@ export async function openBilledRequest(
   opts: OpenBilledRequestOpts,
 ): Promise<BilledRequest | Response> {
   const gpu = await dedicatedTarget(opts.userId);
-  const gate = await billedStreamGate(opts.source, opts.userId, gpu?.balanceSeconds);
+  const gate = await billedStreamGate(opts.source, opts.userId, gpu);
   if (gate instanceof Response) return gate;
 
   // The gate now holds the lease. Anything that throws between here and the

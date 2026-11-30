@@ -35,14 +35,14 @@ describe("billedStreamGate", () => {
     const m = await fresh();
     const uid = await m.createUser("bs1@example.com", "password123");
     await m.acquireChatLock(uid); // other holder
-    const res = await m.billedStreamGate("chat", uid);
+    const res = await m.billedStreamGate("chat", uid, null);
     expect(res && refused(res) && res.status).toBe(429);
   });
 
   it("refuses an account with no credited seconds", async () => {
     const m = await fresh();
     const uid = await m.createUser("bs2@example.com", "password123");
-    const res = await m.billedStreamGate("llamaproxy", uid);
+    const res = await m.billedStreamGate("llamaproxy", uid, null);
     expect(res && refused(res) && res.status).toBe(402);
   });
 
@@ -50,9 +50,43 @@ describe("billedStreamGate", () => {
     const m = await fresh();
     const uid = await m.createUser("bs3@example.com", "password123");
     await m.credit(uid, 100, "purchase:t");
-    const g = await m.billedStreamGate("chat", uid);
+    const g = await m.billedStreamGate("chat", uid, null);
     expect(!refused(g) && g.balance).toBe(100);
     expect(await m.acquireChatLock(uid)).toBeNull(); // gate holds the lock
+  });
+
+  it("gates a rental on its pack, not on the empty shared account", async () => {
+    // The rental target carries the balance that pays for the box. A user with
+    // a funded pack and nothing on their account must be admitted: gating on
+    // the account was the silent failure the optional parameter allowed.
+    const m = await fresh();
+    const uid = await m.createUser("bs4@example.com", "password123");
+    const target = {
+      base: "http://10.0.0.1:8080",
+      apiKey: "k",
+      model: "served",
+      balanceSeconds: 900,
+      clusterId: "rtx4090x4",
+    };
+    const g = await m.billedStreamGate("chat", uid, target);
+    expect(refused(g)).toBe(false);
+    // The stream's stop-loss cap must be the balance that funds it.
+    expect(!refused(g) && g.balance).toBe(900);
+  });
+
+  it("refuses a rental whose pack is empty, whatever the account holds", async () => {
+    const m = await fresh();
+    const uid = await m.createUser("bs5@example.com", "password123");
+    await m.credit(uid, 500, "purchase:t");
+    const target = {
+      base: "http://10.0.0.1:8080",
+      apiKey: "k",
+      model: "served",
+      balanceSeconds: 0,
+      clusterId: "rtx4090x4",
+    };
+    const g = await m.billedStreamGate("chat", uid, target);
+    expect(g && refused(g) && g.status).toBe(402);
   });
 });
 
@@ -176,7 +210,7 @@ describe("openBilledRequest failure paths", () => {
     // The user's next send must not be refused for the lock TTL with no stream
     // running: the failed open has to have released it.
     expect(await m.renewChatLock({ userId: uid, token: "x" })).toBe(false);
-    const gate = await m.billedStreamGate("chat", uid);
+    const gate = await m.billedStreamGate("chat", uid, null);
     expect(gate).not.toBeInstanceOf(Response);
   });
 });

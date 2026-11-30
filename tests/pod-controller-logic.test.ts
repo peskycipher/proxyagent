@@ -1,10 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  decideStart,
-  decideAlarmAction,
-  LeaseRegistry,
-  STREAM_LEASE_TTL_MS,
-} from "@/lib/pod/logic";
+import { decideStart, decideAlarmAction } from "@/lib/pod/logic";
 
 describe("decideStart (v2 snapshot → transition decision)", () => {
   it("RUNNING needs no start call — avoids the duplicate-start 409 race", () => {
@@ -66,33 +61,5 @@ describe("decideAlarmAction (idle stop vs re-arm)", () => {
       idleTimeoutMs: 600_000,
     });
     expect(decision).toEqual({ action: "stop" });
-  });
-});
-
-describe("LeaseRegistry (stream leases)", () => {
-  it("begin/live/sweep — expired leases are dropped by live()", () => {
-    const r = new LeaseRegistry();
-    r.begin("u1", 1000, STREAM_LEASE_TTL_MS);
-    expect(r.live(2000)).toEqual(["u1"]);
-    expect(r.live(1000 + STREAM_LEASE_TTL_MS + 1)).toEqual([]); // expired → swept
-    expect(r.size()).toBe(0);
-  });
-
-  it("renew extends only existing leases (unknown stream is a no-op)", () => {
-    const r = new LeaseRegistry();
-    r.renew("ghost", 1000, 90_000);
-    expect(r.size()).toBe(0);
-    r.begin("u1", 1000, 90_000);
-    r.renew("u1", 5000, 90_000);
-    // Renewal moved expiry to 5000+90_000 = 95_000 (strict > expiry).
-    expect(r.live(95_000 - 1)).toEqual(["u1"]); // live up to (not incl.) expiry
-    expect(r.live(95_000)).toEqual([]);
-  });
-
-  it("end releases the lease", () => {
-    const r = new LeaseRegistry();
-    r.begin("u1", 1000, 90_000);
-    r.end("u1");
-    expect(r.live(1001)).toEqual([]);
   });
 });

@@ -63,6 +63,10 @@ interface Options {
  *  unlike pack cents — format it directly, never through usd(). */
 const usdHr = (dollars: number) => `$${dollars.toFixed(2)}`;
 
+/** Warn once the pack has under this much paid time left (five minutes); the
+ *  modal polls every 10 s, so the notice appears well before the teardown. */
+const TEARDOWN_WARN_SECONDS = 300;
+
 export default function MyGpuModal({ onClose }: { onClose: () => void }) {
   const [opts, setOpts] = useState<Options | null>(null);
   const [pod, setPod] = useState<Pod | null>(null);
@@ -275,6 +279,18 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                 )}
 
                 {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}
+
+                {rentedHere && pod && pod.state === "running" && balance > 0 && (
+                  // The tick destroys the instance the moment the pack hits zero,
+                  // and it bills while idle too. Say so while there is still time
+                  // to top up, rather than letting it vanish under a live chat.
+                  balance <= TEARDOWN_WARN_SECONDS ? (
+                    <div className="error" style={{ marginTop: 12 }}>
+                      {fmt(balance)} of paid time left — buy more now or the instance is
+                      destroyed automatically, ending chats served by it.
+                    </div>
+                  ) : null
+                )}
 
                 <div style={{ marginTop: 16, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   {rentedHere && pod ? (

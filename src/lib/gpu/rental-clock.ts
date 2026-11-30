@@ -4,9 +4,9 @@ import { fmt } from "@/lib/payment-display";
  * The rental clock: what is left to spend, and which teardown rule is closest.
  *
  * This is the one place the rent-to-time arithmetic lives. It used to sit in a
- * component, with its warning threshold coupled to a poll interval by a
- * comment, while the server destroyed the instance from a different value in a
- * different module.
+ * screen's render path, with its warning threshold coupled to a poll interval
+ * by a comment, while the server destroyed the instance from a different value
+ * in a different module.
  *
  * Pure and view-layer only, like `payment-display`: no React, no database, no
  * network. Both the client screens and the server's idle rule read it, so the

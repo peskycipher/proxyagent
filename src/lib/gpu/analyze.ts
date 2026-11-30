@@ -285,28 +285,61 @@ export function recommendGpus(fit: FitInput): GpuRecommendation[] {
 
 // ------------------------------------------------------------------- fetch ---
 
-interface HfSibling { rfilename: string }
+/** One file the repo publishes (the file list endpoint's minimal shape). */
+export interface HfSibling { rfilename: string }
 
 /**
  * Sum of the weight shards' sizes, in GB. The model API lists filenames but
  * not sizes, so each file's size comes from its download header.
  */
-async function weightsGb(repo: string, files: string[]): Promise<number | null> {
-  if (!files.length) return null;
-  const sizes = await Promise.all(files.map(async (f) => {
-    const res = await fetch(`https://huggingface.co/${repo}/resolve/main/${f}`, {
-      method: "HEAD",
-      redirect: "manual",
-      signal: AbortSignal.timeout(20000),
-    });
-    // A redirect to the CDN carries the real size in x-linked-size; the
-    // content-length on that response is only the redirect body.
-    const len = Number(res.headers.get("x-linked-size") ?? res.headers.get("content-length"));
-    return Number.isFinite(len) && len > 0 ? len : 0;
-  }));
-  const total = sizes.reduce((s, n) => s + n, 0);
-  return total > 0 ? total / 1e9 : null;
+/**
+ * Everything analysis needs from Hugging Face. A port, not a global fetch, so
+ * the orchestration's failure paths (missing README, partial shard list, a
+ * size lookup that fails) can be driven by a fixture instead of the network.
+ */
+export interface HubPort {
+  /** Raw README text, or null when the repo has none. */
+  readme(repo: string): Promise<string | null>;
+  /** Published files, or an empty list when the file listing is unavailable. */
+  siblings(repo: string): Promise<HfSibling[]>;
+  /** Total bytes of the given files, or null when no size could be read. */
+  weightsBytes(repo: string, files: string[]): Promise<number | null>;
 }
+
+/** The production adapter: real Hugging Face over HTTP. */
+export const huggingFaceHub: HubPort = {
+  async readme(repo) {
+    const res = await fetch(HF_README(repo), { signal: AbortSignal.timeout(20000) });
+    return res.ok ? res.text() : null;
+  },
+  async siblings(repo) {
+    const res = await fetch(HF_API(repo), { signal: AbortSignal.timeout(20000) });
+    if (!res.ok) return [];
+    return ((await res.json()) as { siblings?: HfSibling[] }).siblings ?? [];
+  },
+  async weightsBytes(repo, files) {
+    if (!files.length) return null;
+    const sizes = await Promise.all(
+      files.map(async (f) => {
+        try {
+          const res = await fetch(`https://huggingface.co/${repo}/resolve/main/${f}`, {
+            method: "HEAD",
+            redirect: "manual",
+            signal: AbortSignal.timeout(20000),
+          });
+          // A redirect to the CDN carries the real size in x-linked-size; the
+          // content-length on that response is only the redirect body.
+          const len = Number(res.headers.get("x-linked-size") ?? res.headers.get("content-length"));
+          return Number.isFinite(len) && len > 0 ? len : 0;
+        } catch {
+          return 0; // one unreadable shard must not lose the others
+        }
+      }),
+    );
+    const total = sizes.reduce((t, n) => t + n, 0);
+    return total > 0 ? total : null;
+  },
+};
 
 /** The card's own measured decode speed, e.g. "IQ3_S 53 tokens/s". */
 export function measuredTokS(readme: string, quant: string | null): number | null {
@@ -346,15 +379,15 @@ export function quantOptions(siblings: HfSibling[]): string[] {
  * Analyze a Hugging Face repo: README settings + GPU recommendations.
  * Throws a plain Error when the repo or its README can't be read.
  */
-export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
+export async function analyzeRepo(
+  repo: string,
+  hub: HubPort = huggingFaceHub,
+): Promise<AnalysisResult> {
   if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new Error("Hugging Face repo must look like owner/name");
 
-  const readmeRes = await fetch(HF_README(repo), { signal: AbortSignal.timeout(20000) });
-  if (!readmeRes.ok) throw new Error(`no README.md in ${repo} (${readmeRes.status})`);
-  const readme = await readmeRes.text();
-
-  const apiRes = await fetch(HF_API(repo), { signal: AbortSignal.timeout(20000) });
-  const siblings = apiRes.ok ? ((await apiRes.json()) as { siblings?: HfSibling[] }).siblings ?? [] : [];
+  const readme = await hub.readme(repo);
+  if (readme === null) throw new Error(`no README.md in ${repo}`);
+  const siblings = await hub.siblings(repo);
 
   const analysis = analyzeReadme(repo, readme);
   const available = quantOptions(siblings);
@@ -366,7 +399,7 @@ export async function analyzeRepo(repo: string): Promise<AnalysisResult> {
   // Size every published quant so the weights field can follow the select.
   const sized = await Promise.all(analysis.quants.map(async (q) => [
     q,
-    await weightsGb(repo, weightFiles(siblings, q)),
+    await hub.weightsBytes(repo, weightFiles(siblings, q)).then((b) => (b === null ? null : b / 1e9)),
   ] as const));
   analysis.weightsByQuant = Object.fromEntries(sized.filter((e): e is [string, number] => e[1] !== null));
   // Architecture defaults match the Qwen3.8-Flash-Next card: 48 layers of

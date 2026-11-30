@@ -64,7 +64,7 @@ export async function startGpuPod(
   if (!clusterById(clusterId)) throw new GpuStartError(`Unknown cluster: ${clusterId}`);
   const row = await getPodRow(userId);
   if (row && row.state !== "off" && row.cluster_id === clusterId) {
-    return statusFromRow(row); // already starting/running this cluster
+    return rentalStatus(userId, row); // already starting/running this cluster
   }
   if (await gpuBalance(userId, clusterId) <= 0) {
     throw new GpuStartError(`no GPU credits for ${clusterId} — buy a pack first`);
@@ -81,7 +81,7 @@ export async function startGpuPod(
     // in the window since our pre-lease read.
     const rowNow = await getPodRow(userId);
     if (rowNow && rowNow.state !== "off") {
-      if (rowNow.cluster_id === clusterId) return statusFromRow(rowNow);
+      if (rowNow.cluster_id === clusterId) return rentalStatus(userId, rowNow);
       await destroyQuietly(userId, rowNow, "cluster-switch");
     }
 
@@ -112,7 +112,7 @@ export async function startGpuPod(
       last_activity_at: Date.now(),
     });
     track("gpu.instance_created", { "app.user.id": userId, "app.gpu.cluster": clusterId, "app.pod.id": String(instanceId) });
-    return statusFromRow(await getPodRow(userId));
+    return rentalStatus(userId, await getPodRow(userId));
   } finally {
     // The release must not supersede the start's own outcome (return value
     // or the create's error): a D1 blip here just leaves the lease to
@@ -136,7 +136,7 @@ export async function startGpuPod(
  */
 export async function reconcileGpuPod(userId: string): Promise<GpuStatus> {
   const row = await getPodRow(userId);
-  if (!row || row.state === "off" || row.instance_id == null) return statusFromRow(row);
+  if (!row || row.state === "off" || row.instance_id == null) return rentalStatus(userId, row);
 
   let info;
   try {
@@ -145,10 +145,10 @@ export async function reconcileGpuPod(userId: string): Promise<GpuStatus> {
     // Control-plane blip: a healthy endpoint is ground truth that the box
     // lives (same fallback philosophy as the shared PodController).
     if (row.state === "running" && row.endpoint && row.api_key && (await instanceHealthy(row.endpoint, row.api_key))) {
-      return statusFromRow(row);
+      return rentalStatus(userId, row);
     }
     logger.error("gpu reconcile: getInstance failed", { userId, error: (e as Error).message });
-    return statusFromRow(row);
+    return rentalStatus(userId, row);
   }
 
   const now = Date.now();
@@ -176,20 +176,20 @@ export async function reconcileGpuPod(userId: string): Promise<GpuStatus> {
     }
     if (balance <= 0) {
       await destroyQuietly(userId, { ...row, ...patch }, "balance_exhausted");
-      return statusFromRow(await getPodRow(userId));
+      return rentalStatus(userId, await getPodRow(userId));
     }
     if (row.last_activity_at && now - row.last_activity_at > gpuIdleTimeoutMs()) {
       await destroyQuietly(userId, { ...row, ...patch }, "idle");
-      return statusFromRow(await getPodRow(userId));
+      return rentalStatus(userId, await getPodRow(userId));
     }
-    return statusFromRow(await getPodRow(userId));
+    return rentalStatus(userId, await getPodRow(userId));
   }
 
   if (info.curState === "loading" || info.curState === "created" || info.curState === "holding") {
     // Still provisioning (weights download dominates: ~84 GB). billed_upto
     // was set at rental, so elapsed time is billed once it reaches running.
     // Nothing to bill or tear down yet.
-    return statusFromRow(row);
+    return rentalStatus(userId, row);
   }
 
   // stopped / exited / error / destroyed: disposable-box policy — tear down
@@ -197,14 +197,14 @@ export async function reconcileGpuPod(userId: string): Promise<GpuStatus> {
   // half-dead contract.
   logger.info("gpu reconcile: instance not recoverable, destroying", { userId, curState: info.curState });
   await destroyQuietly(userId, row, `state_${info.curState}`);
-  return statusFromRow(await getPodRow(userId));
+  return rentalStatus(userId, await getPodRow(userId));
 }
 
 /** Destroy now (user pressed the button). */
 export async function stopGpuPod(userId: string): Promise<GpuStatus> {
   const row = await getPodRow(userId);
   if (row && row.state !== "off") await destroyQuietly(userId, row, "user_stop");
-  return statusFromRow(await getPodRow(userId));
+  return rentalStatus(userId, await getPodRow(userId));
 }
 
 // ------------------------------------------------------------ chat routing --
@@ -285,21 +285,23 @@ async function destroyQuietly(userId: string, row: GpuPodRow, reason: string): P
   });
 }
 
-function statusFromRow(row: GpuPodRow | undefined | null): Promise<GpuStatus> {
-  // balance is fetched by callers that need it fresh; keep the row view cheap.
-  return Promise.resolve({
+/**
+ * The one rental status constructor. Always reads the balance that pays for
+ * the rental: a status whose balance is a placeholder is worse than no status,
+ * because a caller cannot tell the difference.
+ */
+async function rentalStatus(userId: string, row: GpuPodRow | undefined | null): Promise<GpuStatus> {
+  return {
     state: row?.state ?? "off",
     clusterId: row?.cluster_id ?? null,
     instanceId: row?.instance_id ?? null,
     endpoint: row?.endpoint ?? null,
-    balanceSeconds: 0,
+    balanceSeconds: row ? await gpuBalance(userId, row.cluster_id) : 0,
     lastActivityAt: row?.last_activity_at ?? null,
-  });
+  };
 }
 
+/** Rental status for a user, read fresh. */
 export async function statusWithBalance(userId: string): Promise<GpuStatus> {
-  const row = await getPodRow(userId);
-  const status = await statusFromRow(row);
-  if (row) status.balanceSeconds = await gpuBalance(userId, row.cluster_id);
-  return status;
+  return rentalStatus(userId, await getPodRow(userId));
 }

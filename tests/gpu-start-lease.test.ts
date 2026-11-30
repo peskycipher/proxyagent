@@ -192,6 +192,9 @@ describe("gpu start lease (per-user instance-creation reservation)", () => {
     fakeCreate.mockResolvedValue(404);
     const status = await m.startGpuPod(uid, "rtx4090x4");
     expect(status.instanceId).toBe(404);
+    // A start response carries the real balance, not a placeholder: the UI can
+    // decide "buy more" from it without waiting for a poll.
+    expect(status.balanceSeconds).toBeGreaterThan(0);
   });
 
   it("a stale (expired) lease does not wedge starts; a live one does", async () => {

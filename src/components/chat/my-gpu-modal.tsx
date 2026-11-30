@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import PurchaseCard from "@/components/payment/purchase-card";
 import { fmt } from "@/lib/payment-display";
-import { rentalClock } from "@/lib/gpu/rental-clock";
+import { rentalClock, WATCH_INTERVAL_MS } from "@/lib/gpu/rental-clock";
 import type { ClusterView } from "@/lib/gpu/catalog";
 
 /** The wire row is the projection itself; there is no second shape to drift. */
@@ -88,7 +88,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
       setPod(body);
       if (body.clusterId)
         setBalances((b) => ({ ...b, [body.clusterId as string]: body.balanceSeconds }));
-    }, 10_000);
+    }, WATCH_INTERVAL_MS);
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
       pollRef.current = null;

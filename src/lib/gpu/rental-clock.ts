@@ -9,17 +9,20 @@ import { fmt } from "@/lib/payment-display";
  * in a different module.
  *
  * Pure and view-layer only, like `payment-display`: no React, no database, no
- * network. Both the client screens and the server's idle rule read it, so the
- * warning a user sees and the destruction that follows cannot disagree.
+ * network. It does not decide anything the server enforces. The server computes
+ * the idle countdown from the same timeout and sends it in rental status, so
+ * the warning a user reads and the destruction that follows are driven by one
+ * deadline rather than two copies of a rule.
  */
 
 /** Under this many seconds of paid time left, the balance warning shows. */
 export const TEARDOWN_WARN_SECONDS = 300;
 
 /**
- * How often a screen must refresh for the warning to appear before teardown.
- * A screen that polls slower than this would miss the window entirely; the
- * test that pins it fails if the two drift apart.
+ * How often a screen refreshes the rental status. `rentalClock`'s warning
+ * window is sized against it: a screen polling slower would miss the notice
+ * before the teardown. The modal passes this to `setInterval`, and a test
+ * fails if the two drift apart.
  */
 export const WATCH_INTERVAL_MS = 10_000;
 
@@ -33,8 +36,6 @@ export interface RentalClock {
   hoursLeft: number;
   /** The warning copy, or null when there is nothing to warn about yet. */
   warning: string | null;
-  /** The rule that will end the rental, or null when neither is close. */
-  cause: TeardownCause | null;
 }
 
 /**
@@ -56,17 +57,18 @@ export function rentalClock(input: {
   const idleSoon =
     typeof idleSecondsLeft === "number" && idleSecondsLeft >= 0 && idleSecondsLeft <= TEARDOWN_WARN_SECONDS;
 
-  // The balance rule ends a rental for good; the idle rule only pauses it. When
-  // both are close, the balance is the one to say out loud.
+  // Both rules destroy the instance: the contract ends and the next start
+  // rents a fresh offer and downloads the weights again. The balance is the one
+  // to say out loud when both are close, because it also ends the paid time.
   const cause: TeardownCause | null = balanceSoon ? "balance" : idleSoon ? "idle" : null;
 
-  if (!cause) return { balanceSeconds, hoursLeft, warning: null, cause: null };
+  if (!cause) return { balanceSeconds, hoursLeft, warning: null };
 
   const price = rateCents === null ? "" : ` at $${(rateCents / 100).toFixed(2)}/h`;
   const warning =
     cause === "balance"
       ? `${fmt(balanceSeconds)} of paid time left${price} — buy more now or the instance is destroyed automatically, ending chats served by it.`
-      : `No activity for a while — the instance stops automatically unless you keep using it. Paid time (${fmt(balanceSeconds)}) is untouched.`;
+      : `No activity for a while — the instance is destroyed automatically unless you keep using it. Paid time (${fmt(balanceSeconds)}) stays on the pack, but the next start re-downloads the model.`;
 
-  return { balanceSeconds, hoursLeft, warning, cause };
+  return { balanceSeconds, hoursLeft, warning };
 }

@@ -174,18 +174,17 @@ export async function reconcileGpuPod(
     // platform from allocation, and the ~40 min weights download is part of
     // what the pack pays for.
     const upto = row.billed_upto ?? now;
-    const elapsed = Math.max(0, Math.floor((now - upto) / 1000));
-    // One call owns the clamp, the guard, the ms↔s conversion, and the balance
-    // after the charge. Nothing here subtracts: the previous version kept its
-    // own copy and decided destruction from it, so a lost guard race left a
-    // rental alive on a balance nobody had.
-    const billing = await billUptime(
+    // One call owns the interval, the clamp, the guard, both ms↔s conversions,
+    // and the balance after the charge. Nothing here subtracts or divides: the
+    // previous version kept its own copy and decided destruction from it, so a
+    // lost guard race left a rental alive on a balance nobody had.
+    const billing = await billUptime({
       userId,
-      row.cluster_id,
-      elapsed,
-      upto,
-      `gpu:${row.cluster_id}:instance:${row.instance_id}`,
-    );
+      clusterId: row.cluster_id,
+      sinceMs: upto,
+      nowMs: now,
+      ref: `gpu:${row.cluster_id}:instance:${row.instance_id}`,
+    });
     if (billing.billedSeconds > 0) {
       await putPodRow(userId, { billed_upto: billing.clockMs });
     }

@@ -186,7 +186,6 @@ export const DECLARED_TABLES = [
   "gpu_start_leases",
 ] as const;
 
-/**
 /** "Already applied", the only failure a boot may ignore. */
 function isAlreadyApplied(e: unknown): boolean {
   const message = e instanceof Error ? e.message : String(e);

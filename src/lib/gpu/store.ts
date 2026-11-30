@@ -67,30 +67,41 @@ export interface UptimeBilling {
   balanceSeconds: number;
 }
 
+/** One uptime tick's inputs. An object so the two clocks cannot be swapped. */
+export interface UptimeTick {
+  userId: string;
+  clusterId: string;
+  /** The rental clock as last written; the interval runs from here. */
+  sinceMs: number;
+  /** When this tick observed the rental. */
+  nowMs: number;
+  /** Ledger reference, e.g. "gpu:<cluster>:instance:<id>". */
+  ref: string;
+}
+
 /**
  * Bill one interval of rental uptime.
  *
  * Clamped at the remaining balance: a tick that outlasts the balance charges
  * exactly what was left and never overdrafts. The clock only advances by what
- * was actually charged, so a tick that billed nothing leaves the next tick to
- * retry the same window rather than skipping it.
+ * was actually charged, so a tick that billed nothing retries the same window
+ * rather than skipping it.
  *
- * The balance is read back after the guarded write instead of being derived
- * by the caller: the caller cannot know whether a concurrent debit won the
- * guard, and a shadow copy of the balance is what previously let a rental with
- * no paid time survive a tick.
+ * The balance is read back after the guarded write instead of being derived by
+ * the caller: the caller cannot know whether a concurrent debit won the guard,
+ * and a shadow copy of the balance is what previously let a rental with no paid
+ * time survive a tick.
+ *
+ * Both the elapsed-seconds and the next-clock conversions happen here. The
+ * caller used to compute the first and this module the second, which is how the
+ * two drifted apart.
  */
-export async function billUptime(
-  userId: string,
-  clusterId: string,
-  elapsedSeconds: number,
-  sinceMs: number,
-  ref: string,
-): Promise<UptimeBilling> {
+export async function billUptime(tick: UptimeTick): Promise<UptimeBilling> {
+  const { userId, clusterId, sinceMs, nowMs, ref } = tick;
   const balanceKind = { kind: "pack", clusterId } as const;
-  const billable = Number.isInteger(elapsedSeconds) && elapsedSeconds > 0;
+  const elapsedSeconds = Math.max(0, Math.floor((nowMs - sinceMs) / 1000));
   let billed = 0;
-  if (billable) {
+  if (elapsedSeconds > 0) {
     const room = Math.min(await ledgerBalance(userId, balanceKind), elapsedSeconds);
     if (room > 0) {
       const { statements, guardIndex } = debitStatements(userId, balanceKind, room, "gpu_uptime", ref);

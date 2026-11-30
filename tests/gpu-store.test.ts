@@ -53,12 +53,12 @@ describe("gpu store billing", () => {
     const m = await fresh();
     const uid = await m.createUser("a@example.com", "password123");
     await m.creditGpu(uid, CLUSTER, 100, "pur-1");
-    const first = await m.billUptime(uid, CLUSTER, 30, 1_000, "gpu:test:instance:1");
+    const first = await m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 1_000 + 30_000, ref: "gpu:test:instance:1" });
     expect(first.billedSeconds).toBe(30);
     expect(first.balanceSeconds).toBe(70);
     expect(first.clockMs).toBe(1_000 + 30 * 1000);
     // A tick longer than the balance bills exactly what was left.
-    const second = await m.billUptime(uid, CLUSTER, 500, first.clockMs, "gpu:test:instance:1");
+    const second = await m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: first.clockMs, nowMs: first.clockMs + 500_000, ref: "gpu:test:instance:1" });
     expect(second.billedSeconds).toBe(70);
     expect(second.balanceSeconds).toBe(0);
     expect(await m.gpuBalance(uid, CLUSTER)).toBe(0);
@@ -79,8 +79,8 @@ describe("gpu store billing", () => {
     await m.creditGpu(uid, CLUSTER, 50, "pur-1");
 
     const [first, second] = await Promise.all([
-      m.billUptime(uid, CLUSTER, 50, 1_000, "gpu:test:instance:1"),
-      m.billUptime(uid, CLUSTER, 50, 1_000, "gpu:test:instance:1"),
+      m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 51_000, ref: "gpu:test:instance:1" }),
+      m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 51_000, ref: "gpu:test:instance:1" }),
     ]);
 
     expect(first.billedSeconds + second.billedSeconds).toBe(50);
@@ -95,7 +95,7 @@ describe("gpu store billing", () => {
   it("charges nothing and holds the clock when there is no balance", async () => {
     const m = await fresh();
     const uid = await m.createUser("c2@example.com", "password123");
-    const idle = await m.billUptime(uid, CLUSTER, 30, 7_000, "gpu:test:instance:1");
+    const idle = await m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 7_000, nowMs: 7_000 + 30_000, ref: "gpu:test:instance:1" });
     expect(idle).toEqual({ billedSeconds: 0, clockMs: 7_000, balanceSeconds: 0 });
   });
 });

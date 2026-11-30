@@ -13,7 +13,7 @@
  * testable; live offer search + rental live in ./provision.ts.
  */
 
-import { TIERS, secondsForBlock } from "@/lib/pricing";
+import { TIERS } from "@/lib/pricing";
 
 export interface GpuCluster {
   id: string;

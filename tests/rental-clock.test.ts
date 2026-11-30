@@ -13,13 +13,13 @@ describe("rentalClock", () => {
   it("says nothing while the pack is comfortable", () => {
     const clock = rentalClock({ balanceSeconds: 3600, rateCents: 384 });
     expect(clock.warning).toBeNull();
-    expect(clock.cause).toBeNull();
+    expect(clock.warning).toBeNull();
     expect(clock.hoursLeft).toBe(1);
   });
 
   it("warns about the balance inside the window, and names the price", () => {
     const clock = rentalClock({ balanceSeconds: TEARDOWN_WARN_SECONDS - 1, rateCents: 384 });
-    expect(clock.cause).toBe("balance");
+    expect(clock.warning).toMatch(/destroyed automatically/);
     expect(clock.warning).toMatch(/of paid time left/);
     expect(clock.warning).toMatch(/\$3\.84\/h/);
     expect(clock.warning).toMatch(/destroyed automatically/);
@@ -33,16 +33,19 @@ describe("rentalClock", () => {
     expect(clock.hoursLeft).toBe(0);
   });
 
-  it("warns about an impending idle stop, and says the time is untouched", () => {
+  it("says the idle rule destroys the instance, and that the next start re-downloads", () => {
     const clock = rentalClock({
       balanceSeconds: 3600,
       rateCents: 384,
       idleSecondsLeft: 60,
     });
-    expect(clock.cause).toBe("idle");
-    expect(clock.warning).toMatch(/stops automatically/);
-    // The point of the idle warning: nothing is lost.
-    expect(clock.warning).toMatch(/untouched/);
+    // Idle does not pause the instance: it destroys the contract, and the next
+    // start rents a fresh offer and downloads the weights again. Saying "stops"
+    // and "untouched" understated that in the direction that costs the user.
+    expect(clock.warning).toMatch(/destroyed automatically unless/);
+    expect(clock.warning).not.toMatch(/stops automatically/);
+    expect(clock.warning).toMatch(/stays on the pack/);
+    expect(clock.warning).toMatch(/re-downloads/);
   });
 
   it("names the balance when both rules are close", () => {
@@ -52,7 +55,7 @@ describe("rentalClock", () => {
       rateCents: 384,
       idleSecondsLeft: 60,
     });
-    expect(clock.cause).toBe("balance");
+    expect(clock.warning).toMatch(/destroyed automatically/);
   });
 
   it("ignores an idle countdown that is not running", () => {

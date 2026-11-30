@@ -276,8 +276,23 @@ export async function openBilledRequest(
   const gate = await billedStreamGate(opts.source, opts.userId, gpu?.balanceSeconds);
   if (gate instanceof Response) return gate;
 
-  const chatId = opts.chatId ?? (await opts.openThread?.());
-  if (!chatId) throw new Error("billed request needs a chat id or an openThread");
+  // The gate now holds the lease. Anything that throws between here and the
+  // BilledStream's construction would leave that lease held with no owner, and
+  // this user's next send would be refused for the full TTL with no stream
+  // running. Release it on every failure path.
+  let chatId = opts.chatId;
+  if (!chatId) {
+    try {
+      chatId = (await opts.openThread?.()) ?? null;
+    } catch (e) {
+      await releaseChatLock(gate.lease).catch(() => undefined);
+      throw e;
+    }
+  }
+  if (!chatId) {
+    await releaseChatLock(gate.lease).catch(() => undefined);
+    throw new Error("billed request needs a chat id or an openThread");
+  }
 
   const stream = new BilledStream({
     source: opts.source,

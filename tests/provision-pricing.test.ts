@@ -168,3 +168,17 @@ describe("paid balance on a rentable-but-unpriced market (review r2 MEDIUM fix)"
     );
   });
 });
+describe("the modal payload keeps the field name its consumer reads", () => {
+  // Regression: /api/gpu/options switched to the raw quote, whose pack entries
+  // carry `cents`, while the My-GPU modal reads `usdCents`. Every pack button
+  // rendered $NaN and stayed enabled.
+  it("options serialises pack prices as usdCents", async () => {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync("src/app/api/gpu/options/route.ts", "utf8");
+    // The route must map the quote's cents to the modal's usdCents.
+    expect(src).toMatch(/usdCents:\s*pack\.cents/);
+    // And the modal must still read that name.
+    const modal = fs.readFileSync("src/components/chat/my-gpu-modal.tsx", "utf8");
+    expect(modal).toMatch(/usdCents/);
+  });
+});

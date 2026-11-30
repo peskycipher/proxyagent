@@ -39,6 +39,20 @@ export async function POST(req: Request) {
       )
     : undefined;
   const effectiveChatId = chatRow?.id ?? newId("chat");
+
+  // Target, lock, credit gate, and stream lifecycle are the billed-request
+  // module's job. The gate runs BEFORE anything is written: a refused send must
+  // not leave a chat row, a user message, or a request-count behind, and the
+  // next request must not see a question the model never answered.
+  const request = await openBilledRequest({
+    source: "chat",
+    userId,
+    chatId: effectiveChatId,
+    debitRef: (id) => `chat:${id}`,
+  });
+  if (request instanceof Response) return request;
+  const { gpu, stream: bs, cleanup: streamCleanup } = request;
+
   if (!chatRow) {
     await db.run(
       "INSERT INTO chats (id, user_id, title, created_at) VALUES (?,?,?,?)",
@@ -78,17 +92,6 @@ export async function POST(req: Request) {
   );
 
   const encoder = new TextEncoder();
-  // Target, lock, credit gate, and stream lifecycle are the billed-request
-  // module's job; this route supplies only the audit persistence and the SSE
-  // protocol via the finalize callback.
-  const request = await openBilledRequest({
-    source: "chat",
-    userId,
-    chatId: effectiveChatId,
-    debitRef: (id) => `chat:${id}`,
-  });
-  if (request instanceof Response) return request;
-  const { gpu, stream: bs, cleanup: streamCleanup } = request;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (event: string, data: unknown) => {

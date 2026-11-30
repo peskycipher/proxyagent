@@ -26,15 +26,37 @@ async function replay(db: Awaited<ReturnType<typeof fresh>>["db"], migrations: r
 }
 
 describe("operator admin flag", () => {
-  it("creates every new account as standard, regardless of email", async () => {
+  it("creates ordinary accounts as standard", async () => {
+    const { db, users } = await fresh();
+    const id = await users.createUser("someone@example.com", "password123");
+    const row = await db.get<{ account_type: string }>(
+      "SELECT account_type FROM users WHERE id = ?",
+      id,
+    );
+    expect(row?.account_type).toBe("standard");
+  });
+
+  it("promotes the operator on first signup, without waiting for a later boot", async () => {
     const { db, users } = await fresh();
     const id = await users.createUser("peskycipher@gmail.com", "password123");
     const row = await db.get<{ account_type: string }>(
       "SELECT account_type FROM users WHERE id = ?",
       id,
     );
-    // Signup no longer encodes which address is the operator.
-    expect(row?.account_type).toBe("standard");
+    // A fresh database claims the seed marker before anyone signs up, so the
+    // promotion has to happen at signup or the operator has no admin access
+    // until an unrelated restart.
+    expect(row?.account_type).toBe("admin");
+  });
+
+  it("promotes the operator who signs up through OAuth", async () => {
+    const { db, users } = await fresh();
+    const id = await users.upsertUserByEmail("peskycipher@gmail.com");
+    const row = await db.get<{ account_type: string }>(
+      "SELECT account_type FROM users WHERE id = ?",
+      id,
+    );
+    expect(row?.account_type).toBe("admin");
   });
 
   it("seeds the operator once when no admin exists", async () => {

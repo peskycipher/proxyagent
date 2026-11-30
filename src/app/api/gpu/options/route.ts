@@ -38,7 +38,14 @@ export async function GET() {
             estTokS: c.estTokS,
             note: c.note,
             /** Null alongside costHrUsd: new packs cannot be priced. */
-            packs: quote.packs,
+            packs:
+              quote.packs === null
+                ? null
+                : quote.packs.map((pack) => ({
+                    hours: pack.hours,
+                    discount: pack.discount,
+                    usdCents: pack.cents,
+                  })),
             /**
              * True when a rentable offer exists (a paid balance can start its
              * instance even at costHrUsd null); false when nothing rentable

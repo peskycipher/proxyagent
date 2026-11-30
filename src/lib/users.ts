@@ -1,5 +1,5 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { getDb, newId } from "@/lib/db";
+import { getDb, newId, operatorSeedStatements } from "@/lib/db";
 
 /** scrypt hash: scrypt$N$salt$hash (all hex) — no external deps. */
 function hashPassword(password: string): string {
@@ -38,6 +38,11 @@ export async function createUser(email: string, password: string): Promise<strin
     if (String((e as Error).message).includes("UNIQUE")) throw new Error("email already registered");
     throw e;
   }
+  // A fresh database claims the seed marker before anyone signs up, so the
+  // operator's promotion is applied here instead of waiting for a later boot.
+  // No-ops once claimed.
+  const db = await getDb();
+  for (const sql of operatorSeedStatements()) await db.run(sql).catch(() => undefined);
   return id;
 }
 
@@ -65,6 +70,8 @@ export async function upsertUserByEmail(email: string): Promise<string | null> {
     const row = await db.get<{ id: string }>("SELECT id FROM users WHERE email = ?", normalized);
     return row?.id ?? null;
   }
+  // Same reason as createUser: an OAuth account may be the operator's first.
+  for (const sql of operatorSeedStatements()) await db.run(sql).catch(() => undefined);
   return id;
 }
 

@@ -154,3 +154,29 @@ describe("openBilledRequest (the module behind both stream routes)", () => {
     expect(opened).toBe(0);
   });
 });
+
+describe("openBilledRequest failure paths", () => {
+  it("releases the lease when thread creation throws", async () => {
+    const m = await fresh();
+    const uid = await m.createUser("br3@example.com", "password123");
+    await m.credit(uid, 100, "purchase:t");
+
+    await expect(
+      m.openBilledRequest({
+        source: "llamaproxy",
+        userId: uid,
+        chatId: null,
+        debitRef: (id) => `llamaproxy:${id}`,
+        openThread: async () => {
+          throw new Error("D1 down");
+        },
+      }),
+    ).rejects.toThrow(/D1 down/);
+
+    // The user's next send must not be refused for the lock TTL with no stream
+    // running: the failed open has to have released it.
+    expect(await m.renewChatLock({ userId: uid, token: "x" })).toBe(false);
+    const gate = await m.billedStreamGate("chat", uid);
+    expect(gate).not.toBeInstanceOf(Response);
+  });
+});

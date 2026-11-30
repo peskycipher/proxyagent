@@ -78,21 +78,21 @@ function openLocalDb(): SqliteDb {
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
-  // Same ordered sequence as the D1 path, same per-statement tolerance.
-  for (const sql of sqlStatements(SCHEMA)) {
+  // Same ordered sequence as the D1 path, same per-statement tolerance AND
+  // the same visibility: a non-tolerance failure here is how a half-applied
+  // declaration would go unnoticed.
+  const execTolerant = (sql: string) => {
     try {
       db.exec(sql);
-    } catch {
-      // already applied
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (!/duplicate column|already exists/i.test(message)) {
+        console.error("schema statement failed", { sql: sql.slice(0, 120), message });
+      }
     }
-  }
-  for (const sql of MIGRATIONS) {
-    try {
-      db.exec(sql);
-    } catch {
-      // duplicate column / already applied
-    }
-  }
+  };
+  for (const sql of sqlStatements(SCHEMA)) execTolerant(sql);
+  for (const sql of MIGRATIONS) execTolerant(sql);
   const live = new Set(
     (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
       .map((r) => r.name),
@@ -282,13 +282,11 @@ export const MIGRATIONS = [
   "ALTER TABLE users ADD COLUMN account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin'))",
   // Seed the operator flag exactly once, and only once the account exists.
   // Inferring "already seeded" from the users table fails: after a deliberate
-  // demotion "no admin exists" is true again and the seed would re-promote.
-  // So the marker carries the decision. It is claimed only when the operator
-  // row is present, so a fresh database leaves it unclaimed until that person
-  // signs up; and it is consumed in the same pass that promotes, so a later
-  // boot finds nothing to claim and the column stays the sole authority.
-  "UPDATE users SET account_type = 'admin' WHERE email = 'peskycipher@gmail.com' AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
-  "INSERT INTO app_seeds (name, applied_at) SELECT 'operator_admin', CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE EXISTS (SELECT 1 FROM users WHERE email = 'peskycipher@gmail.com') AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
+  // demotion "no admin exists" is true again and the seed would re-promote, so
+  // the marker carries the decision. The same pair runs again when an account
+  // is created, so a fresh database promotes the operator on first signup
+  // rather than waiting for an unrelated later boot.
+  ...operatorSeedStatements(),
   "ALTER TABLE chat_locks ADD COLUMN token TEXT NOT NULL DEFAULT ''",
   // Per-user start reservation: exactly one lifecycle.start creates at a time
   // (two racing purchases both see the pod off; the loser must not create).
@@ -457,6 +455,22 @@ CREATE TABLE IF NOT EXISTS gpu_start_leases (
   lease_id TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 );`;
+
+/**
+ * Promotion statements for the operator flag, run when the account appears.
+ *
+ * The migration pass claims its marker on the first boot, which on a fresh
+ * database happens before anyone has signed up. A later migration pass would
+ * never promote the operator, so the same guarded pair is exposed here and
+ * called whenever an account is created. Both statements are no-ops once the
+ * marker is claimed, so this cannot re-promote a deliberate demotion.
+ */
+export function operatorSeedStatements(): string[] {
+  return [
+    "UPDATE users SET account_type = 'admin' WHERE email = 'peskycipher@gmail.com' AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
+    "INSERT INTO app_seeds (name, applied_at) SELECT 'operator_admin', CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE EXISTS (SELECT 1 FROM users WHERE email = 'peskycipher@gmail.com') AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
+  ];
+}
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;

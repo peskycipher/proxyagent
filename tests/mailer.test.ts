@@ -6,7 +6,7 @@ const MSG = {
   purchaseId: "pur_123",
   coin: "btc",
   seconds: 3600,
-  amountUsdCents: 159,
+  amountUsdCents: 636,
 };
 
 describe("payment notification mailer", () => {
@@ -25,9 +25,9 @@ describe("payment notification mailer", () => {
     const msg = call[0];
     expect(msg.from).toBe("noreply@proxyagent.rent");
     expect(msg.subject).toMatch(/BTC/i);
-    expect(msg.text).toContain("$1.59");
+    expect(msg.text).toContain("$6.36");
     expect(msg.text).toMatch(/1h\b/);
-    expect(msg.html).toContain("$1.59");
+    expect(msg.html).toContain("$6.36");
   });
 
   it("resolves silently when the binding is absent (local dev / tests)", async () => {

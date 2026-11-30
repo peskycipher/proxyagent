@@ -157,7 +157,13 @@ function startInlineIdleStopper(): void {
       clearInterval(timer);
       idleStopperStarted = false;
     } catch (e) {
-      logger.error("idle stopper error", { error: (e as Error).message });
+      // Node's fetch failures bury the real reason (DNS, timeout, reset) in
+      // .cause — without it the line only says "fetch failed".
+      const err = e as Error & { cause?: unknown };
+      logger.error("idle stopper error", {
+        error: err.message,
+        ...(err.cause ? { cause: String(err.cause) } : {}),
+      });
     }
   }, 30_000);
   // Dev-only (Node): don't hold the process open.

@@ -1,5 +1,6 @@
 import { coinToUsd, getGatewayLogs, usdCentsFromConvertJson } from "@/lib/gateway";
 import { confirmPurchase, expirePurchase, getPurchase } from "@/lib/purchases";
+import { fireAutoRent } from "@/lib/gpu/autorent";
 
 /**
  * Webhook-loss reconciliation (CryptAPI docs recommend the logs endpoint as a
@@ -80,8 +81,18 @@ export async function reconcilePurchase(purchaseId: string): Promise<ReconcileRe
       const usd = await coinToUsd(purchase.coin, latest.valueCoin);
       if (usd !== null) receivedUsdCents = Math.round(usd * 100);
     }
-    await confirmPurchase(purchase.id, uuid ?? `reconcile:${latest.txidIn}`, receivedUsdCents);
-    return receivedUsdCents !== undefined && (await getPurchase(purchaseId))?.status === "underpaid"
+    // Tie the fire to the confirmPurchase RETURN, exactly as the webhook
+    // branch does: `credited === true` means THIS call won the status flip.
+    // Deciding from the re-read status instead would also fire for a LOSER of
+    // a concurrent webhook confirm (loser sees credited:false, purchases.ts
+    // loser branch) — and both racing paths would then rent the same purchase.
+    const result = await confirmPurchase(purchase.id, uuid ?? `reconcile:${latest.txidIn}`, receivedUsdCents);
+    if (result?.credited) {
+      // Fire-and-forget: rental failure is logged; the response still returns.
+      await fireAutoRent(purchase.user_id, purchase.id);
+    }
+    const settled = await getPurchase(purchaseId);
+    return receivedUsdCents !== undefined && settled?.status === "underpaid"
       ? "underpaid"
       : "confirmed";
   }

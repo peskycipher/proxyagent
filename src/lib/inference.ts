@@ -1,34 +1,8 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { ensurePodUp, ensureLlamaHealthy, touchPodActivity, beginPodStream, renewPodStream, endPodStream } from "@/lib/pod";
-import { configured as vastConfigured, llamaBase } from "@/lib/vast";
+import { llamaBase } from "@/lib/vast";
+import { hasSharedLifecycle } from "@/lib/provider";
 import { track } from "@/lib/telemetry";
-
-/**
- * Inference provider selection for the chat route.
- *
- * - "direct": llama-server on the vast.ai on-demand instance. If VAST_API_KEY
- *   + VAST_INSTANCE_ID are set the instance has a full lifecycle (start on
- *   demand, idle-stop to zero via the PodController DO); its llama endpoint is
- *   resolved dynamically because the IP can change across stop→start cycles.
- *   Without VAST_* vars it degrades to the legacy static behavior: the
- *   instance is assumed already running at LLAMA_SERVER_URL (no idle stop).
- * - "runpod": llama.cpp-on-RunPod (pod + DO idle controller) — the rollback
- *   path: set RUNPOD_* vars and MODEL_PROVIDER=runpod.
- *
- * Selected automatically (runpod when RUNPOD_POD_ID is set) with an explicit
- * MODEL_PROVIDER override.
- */
-
-export type InferenceProvider = "runpod" | "direct";
-
-export function activeProvider(): InferenceProvider {
-  const explicit = process.env.MODEL_PROVIDER;
-  if (explicit === "runpod" || explicit === "direct") return explicit;
-  return process.env.RUNPOD_POD_ID && process.env.RUNPOD_API_KEY ? "runpod" : "direct";
-}
-
-/** Direct provider with a managed lifecycle? */
-const directLifecycle = () => activeProvider() === "direct" && vastConfigured();
 
 function llamaHeaders(): Record<string, string> {
   return {
@@ -39,17 +13,16 @@ function llamaHeaders(): Record<string, string> {
 
 /**
  * Ensures the model backend is ready to accept the request; reports progress
- * via onStatus. Vast/runpod: waits for backend start + llama-server /health
- * (see lib/pod.ts). Static direct setup: only polls /health — the proxy holds
- * requests while the server is cold.
+ * via onStatus. runpod or a vast instance named in VAST_*: start the pod and
+ * poll llama-server /health (see lib/pod.ts). Modal and the static direct
+ * setup: only poll /health — Modal scales itself, and the proxy holds the
+ * request while the server is cold.
  */
 export async function ensureModelUp(
   onStatus?: (msg: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (directLifecycle() || activeProvider() === "runpod") {
-    return ensurePodUp(onStatus, signal);
-  }
+  if (hasSharedLifecycle()) return ensurePodUp(onStatus, signal);
   return ensureLlamaHealthy(onStatus, signal);
 }
 
@@ -82,34 +55,41 @@ export function warmModelOnChatLanding(): void {
   }
 }
 
-/** Streams an OpenAI-compatible chat completion from the active provider. */
+/** Streams an OpenAI-compatible chat completion from the active provider.
+ * `target` overrides the shared endpoint with the user's dedicated instance
+ * (learned vast ip:port + per-instance API key + served alias). */
 export async function modelChat(
   messages: Array<{ role: string; content: string }>,
   signal: AbortSignal,
+  target?: { base: string; apiKey: string; model: string },
 ): Promise<Response> {
   // llama.cpp ≥0.5.0-dev rejects requests without an explicit model name
   // ("model name is missing from the request"). The value must match the
   // instance's llama-server --alias (LLAMA_MODEL_ID), else "model not found".
-  const model = process.env.LLAMA_MODEL_ID;
+  const model = target?.model ?? process.env.LLAMA_MODEL_ID;
   const body = JSON.stringify(model ? { stream: true, model, messages } : { stream: true, messages });
-  return fetch(`${await llamaBase()}/v1/chat/completions`, {
+  const base = target ? target.base : await llamaBase();
+  const headers = target
+    ? { "content-type": "application/json", Authorization: `Bearer ${target.apiKey}` }
+    : llamaHeaders();
+  return fetch(`${base}/v1/chat/completions`, {
     method: "POST",
-    headers: llamaHeaders(),
+    headers,
     body,
     signal,
   });
 }
 
-/** Activity/idle-stop plumbing: meaningful on runpod, no-ops on vast. */
+/** Activity/idle-stop plumbing: meaningful only when there is a pod to stop. */
 export function touchModelActivity(): void {
-  if (activeProvider() === "runpod" || directLifecycle()) touchPodActivity();
+  if (hasSharedLifecycle()) touchPodActivity();
 }
 export function beginModelStream(userId: string): void {
-  if (activeProvider() === "runpod" || directLifecycle()) beginPodStream(userId);
+  if (hasSharedLifecycle()) beginPodStream(userId);
 }
 export function renewModelStream(userId: string): void {
-  if (activeProvider() === "runpod" || directLifecycle()) renewPodStream(userId);
+  if (hasSharedLifecycle()) renewPodStream(userId);
 }
 export function endModelStream(userId: string): void {
-  if (activeProvider() === "runpod" || directLifecycle()) endPodStream(userId);
+  if (hasSharedLifecycle()) endPodStream(userId);
 }

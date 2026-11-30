@@ -9,13 +9,14 @@
  * lives here so billing/lock semantics change in exactly one place.
  */
 import { Meter } from "@/lib/meter";
-import { pauseStream, resumeStream } from "@/lib/chat-presence";
+import { pauseStream, resumeStream } from "@/lib/chat/chat-presence";
 import {
   acquireChatLock,
   releaseChatLock,
   renewChatLock,
+  type ChatLockLease,
   CHAT_LOCK_RENEW_INTERVAL_MS,
-} from "@/lib/chat-lock";
+} from "@/lib/chat/chat-lock";
 import {
   beginModelStream,
   endModelStream,
@@ -25,6 +26,8 @@ import { balanceSeconds, debit } from "@/lib/credits";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
 import { newId, type Db } from "@/lib/db";
+import { dedicatedTarget, type DedicatedTarget } from "@/lib/gpu/lifecycle";
+import { gpuControl } from "@/lib/gpu/control";
 
 export type BilledSource = "chat" | "llamaproxy";
 
@@ -80,8 +83,11 @@ export async function persistAssistantMessage(
 export async function billedStreamGate(
   source: BilledSource,
   userId: string,
-): Promise<Response | { balance: number }> {
-  if (!(await acquireChatLock(userId))) {
+  /** Dedicated-instance owners gate on their gpu_balances instead. */
+  dedicatedBalance?: number,
+): Promise<Response | { balance: number; lease: ChatLockLease }> {
+  const lease = await acquireChatLock(userId);
+  if (!lease) {
     track(`${source}.rejected`, {
       "app.user.id": userId,
       [REJECT_REASON_KEY[source]]: "already_streaming",
@@ -91,7 +97,7 @@ export async function billedStreamGate(
       { status: 429 },
     );
   }
-  const balance = await balanceSeconds(userId);
+  const balance = dedicatedBalance ?? (await balanceSeconds(userId));
   if (balance < 1) {
     track(`${source}.rejected`, {
       "app.user.id": userId,
@@ -102,7 +108,7 @@ export async function billedStreamGate(
       { status: 402 },
     );
   }
-  return { balance };
+  return { balance, lease };
 }
 
 export interface BilledStreamOpts {
@@ -113,6 +119,16 @@ export interface BilledStreamOpts {
   balance: number;
   /** Ledger reference, e.g. "chat:<id>" or "llamaproxy:<id>". */
   debitRef: string;
+  /** The lock this stream holds. Renewal and release are token-scoped. */
+  lease: ChatLockLease;
+  /**
+   * Dedicated-instance streams: uptime is billed by the UserPodController
+   * clock, so teardown meters the stream (stop-loss, transcript audit) but
+   * must not debit anything — otherwise the same seconds are paid twice.
+   */
+  noDebit?: boolean;
+  /** Extra per-heartbeat side effect (dedicated idle-deadline touch). */
+  onHeartbeat?: () => void;
 }
 
 /**
@@ -143,7 +159,7 @@ export class BilledStream {
     // pod-controller stream lease (runpod only) — renewing well inside both
     // TTLs so a minutes-long stream never expires mid-flight.
     this.heartbeat = setInterval(() => {
-      renewChatLock(p.userId)
+      renewChatLock(p.lease)
         .then((held) => {
           if (!held)
             logger.error(`${p.source} lock lost mid-stream`, {
@@ -157,6 +173,7 @@ export class BilledStream {
           }),
         );
       renewModelStream(p.userId);
+      p.onHeartbeat?.();
     }, CHAT_LOCK_RENEW_INTERVAL_MS);
   }
 
@@ -183,7 +200,8 @@ export class BilledStream {
     let billed = 0;
     try {
       billed = this.meter?.stop() ?? 0;
-      if (billed > 0) await debit(this.p.userId, billed, this.p.debitRef);
+      if (billed > 0 && !this.p.noDebit)
+        await debit(this.p.userId, billed, this.p.debitRef);
       // Unfreeze the page-open clock at now() — stream time was billed by the
       // stream meter above, so no window is charged twice.
       await resumeStream(this.p.userId, Date.now());
@@ -202,7 +220,7 @@ export class BilledStream {
     clearInterval(this.heartbeat);
     endModelStream(this.p.userId);
     try {
-      await releaseChatLock(this.p.userId);
+      await releaseChatLock(this.p.lease);
     } catch (e) {
       logger.error(`${this.p.source} lock release failed`, {
         userId: this.p.userId,
@@ -210,4 +228,94 @@ export class BilledStream {
       });
     }
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// The billed-request module
+// ---------------------------------------------------------------------------
+
+export interface BilledRequest {
+  /** Where the model call goes: the user's rental, or the shared backend. */
+  gpu: DedicatedTarget | null;
+  /** The audit thread this request persists into. */
+  chatId: string;
+  /** The stream lifecycle: meter, stop-loss, heartbeat, teardown. */
+  stream: BilledStream;
+  /** Persist the assistant row and run the caller's bookkeeping, once. */
+  cleanup: (finalize?: (billed: number) => void | Promise<void>) => Promise<void>;
+}
+
+export interface OpenBilledRequestOpts {
+  source: BilledSource;
+  userId: string;
+  /** Ledger reference, e.g. "chat:<id>" or "llamaproxy:<id>". */
+  debitRef: (chatId: string) => string;
+  /**
+   * Resolve the audit thread before the gate, or create it after. The chat
+   * route knows its thread up front; the llama-ui proxy creates one per
+   * completion, so it passes `null` and receives the new id.
+   */
+  chatId: string | null;
+  /** Create the thread (and any prompt row). Runs only when chatId is null. */
+  openThread?: () => Promise<string>;
+}
+
+/**
+ * Open a billed request: pick the target, take the lock and the credit gate,
+ * create the audit thread when the caller has none, and build the stream with
+ * the same teardown every route uses.
+ *
+ * Returns the caller's refusal response unchanged when the gate refuses, so a
+ * route cannot accidentally turn a 429 or 402 into a 200.
+ */
+export async function openBilledRequest(
+  opts: OpenBilledRequestOpts,
+): Promise<BilledRequest | Response> {
+  const gpu = await dedicatedTarget(opts.userId);
+  const gate = await billedStreamGate(opts.source, opts.userId, gpu?.balanceSeconds);
+  if (gate instanceof Response) return gate;
+
+  // The gate now holds the lease. Anything that throws between here and the
+  // BilledStream's construction would leave that lease held with no owner, and
+  // this user's next send would be refused for the full TTL with no stream
+  // running. Release it on every failure path.
+  let chatId = opts.chatId;
+  if (!chatId) {
+    try {
+      chatId = (await opts.openThread?.()) ?? null;
+    } catch (e) {
+      await releaseChatLock(gate.lease).catch(() => undefined);
+      throw e;
+    }
+  }
+  if (!chatId) {
+    await releaseChatLock(gate.lease).catch(() => undefined);
+    throw new Error("billed request needs a chat id or an openThread");
+  }
+
+  const stream = new BilledStream({
+    source: opts.source,
+    userId: opts.userId,
+    chatId,
+    balance: gate.balance,
+    debitRef: opts.debitRef(chatId),
+    lease: gate.lease,
+    // Dedicated: uptime is billed by the rental clock, so the stream only
+    // meters (stop-loss and audit) and keeps the idle deadline alive.
+    noDebit: !!gpu,
+    onHeartbeat: gpu ? () => gpuControl.touch(opts.userId) : undefined,
+  });
+
+  // Register the stream with the pod controller for the whole request,
+  // including warmup, so the shared backend cannot idle-stop mid-stream. A
+  // dedicated rental has its own clock, and must not hold the shared pod warm
+  // for a user who is not using it.
+  if (gpu) gpuControl.touch(opts.userId);
+  else beginModelStream(opts.userId);
+
+  const cleanup = (finalize?: (billed: number) => void | Promise<void>) =>
+    stream.cleanup(finalize);
+
+  return { gpu, chatId, stream, cleanup };
 }

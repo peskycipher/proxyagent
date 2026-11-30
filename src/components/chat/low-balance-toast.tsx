@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fmt } from "@/components/payment/purchase-card";
+import { fmt } from "@/lib/payment-display";
 
 /**
  * Low-balance banner: full-width bar at the top of the chat container,

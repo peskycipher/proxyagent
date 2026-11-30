@@ -1,0 +1,144 @@
+import { describe, expect, it } from "vitest";
+import {
+  CLUSTERS,
+  MODELS,
+  clusterById,
+  packSeconds,
+  packUsdCentsFromRate,
+  pickBestOffer,
+  pickBestRentableOffer,
+  sellRateCentsFromDph,
+  offerSearchBody,
+} from "@/lib/gpu/catalog";
+
+describe("gpu catalog pricing", () => {
+  it("cluster ids are unique and models only reference real clusters", () => {
+    const ids = new Set(CLUSTERS.map((c) => c.id));
+    expect(ids.size).toBe(CLUSTERS.length);
+    for (const m of MODELS) for (const c of m.clusters) expect(ids.has(c)).toBe(true);
+  });
+
+  it("the sell rate applies the margin DIRECTLY to a live dph_total (no GPU-count scaling)", () => {
+    // $1.40/h × 1.2 = $1.68/h — the mockup's whole sell-rate, whatever the
+    // cluster's GPU count is.
+    expect(sellRateCentsFromDph(1.4)).toBe(168);
+    expect(sellRateCentsFromDph(2.5)).toBe(300);
+  });
+
+  it("pack price = rate × hours, same tier discounts as the shared pods", () => {
+    // 12h @ $3.84/h, no discount: $46.08
+    expect(packUsdCentsFromRate(384, 12)).toBe(4608);
+    // 24h @ $3.84/h, -5%: $87.552 → $87.55
+    expect(packUsdCentsFromRate(384, 24)).toBe(8755);
+    // 120h @ $1.68/h, -15%: $171.36
+    expect(packUsdCentsFromRate(168, 120)).toBe(17136);
+  });
+
+  it("rejects unknown block sizes", () => {
+    expect(() => packUsdCentsFromRate(384, 13)).toThrow(/Unknown block size/);
+  });
+
+  it("a pack of hours is that many seconds", () => {
+    expect(packSeconds(24)).toBe(86400);
+  });
+
+  it("search body matches the live /bundles/ filter shape", () => {
+    const body = offerSearchBody("rtx4090x8");
+    expect(body.gpu_name).toEqual({ in: ["RTX 4090"] });
+    expect(body.num_gpus).toEqual({ gte: "8" });
+    expect(body.gpu_ram).toEqual({ gte: 24000 });
+  });
+});
+
+describe("pickBestOffer (the shared priced selector)", () => {
+  it("returns null when nothing is rentable or priced", () => {
+    expect(pickBestOffer([{ id: 1, rentable: false, dphTotal: 1 }])).toBeNull();
+    expect(pickBestOffer([])).toBeNull();
+  });
+
+  it("requires a finite positive dph_total — missing, zero, negative, non-finite don't qualify", () => {
+    const offers = [
+      { id: 1, rentable: true, dphTotal: null },
+      { id: 2, rentable: true },
+      { id: 3, rentable: true, dphTotal: 0 },
+      { id: 4, rentable: true, dphTotal: -0.5 },
+      { id: 5, rentable: true, dphTotal: Number.NaN },
+      { id: 6, rentable: true, dphTotal: Number.POSITIVE_INFINITY },
+    ];
+    expect(pickBestOffer(offers)).toBeNull();
+  });
+
+  it("prefers reliability, then cheapest dph_total, then id", () => {
+    const best = pickBestOffer([
+      { id: 10, rentable: true, reliability2: 0.9, dphTotal: 1.0 },
+      { id: 20, rentable: true, reliability2: 0.99, dphTotal: 2.0 },
+      { id: 30, rentable: true, reliability2: 0.99, dphTotal: 1.5 },
+    ]);
+    expect(best?.id).toBe(30);
+  });
+
+  it("breaks full ties deterministically by lowest id and skips unrentable rows", () => {
+    const best = pickBestOffer([
+      { id: 7, rentable: false, reliability2: 1, dphTotal: 0.1 },
+      { id: 9, rentable: true, reliability2: 0.5, dphTotal: 0.4 },
+      { id: 8, rentable: true, reliability2: 0.5, dphTotal: 0.4 },
+    ]);
+    expect(best?.id).toBe(8);
+  });
+
+  it("an unpriced offer is skipped, never chosen via a catalog-fallback price", () => {
+    // Highest reliability of the set — but unpriced, so the priced (1.8)
+    // offer is the selection; quote and rental can never name it.
+    const best = pickBestOffer([
+      { id: 30, rentable: true, reliability2: 0.99 }, // missing price
+      { id: 10, rentable: true, reliability2: 0.5, dphTotal: 1.8 },
+    ]);
+    expect(best?.id).toBe(10);
+  });
+});
+
+describe("pickBestRentableOffer (the rental fallback selector)", () => {
+  it("a rentable unpriced offer IS selectable — a paid start needs no sale quote", () => {
+    const best = pickBestRentableOffer([
+      { id: 30, rentable: true, reliability2: 0.99 }, // missing price
+      { id: 10, rentable: true, reliability2: 0.5, dphTotal: 1.8 },
+    ]);
+    expect(best?.id).toBe(30); // reliability wins; price is not required
+  });
+
+  it("keeps the shared ranking: unpriced offers sort below priced ones within equal reliability", () => {
+    const best = pickBestRentableOffer([
+      { id: 5, rentable: true, reliability2: 0.9, dphTotal: null },
+      { id: 6, rentable: true, reliability2: 0.9, dphTotal: 1.5 },
+      { id: 7, rentable: true, reliability2: 0.9, dphTotal: 1.8 },
+    ]);
+    expect(best?.id).toBe(6); // price asc among priced; unpriced last
+  });
+
+  it("non-rentable and empty markets return null", () => {
+    expect(pickBestRentableOffer([{ id: 1, rentable: false, dphTotal: 1 }])).toBeNull();
+    expect(pickBestRentableOffer([])).toBeNull();
+  });
+
+  it("the priced selector still matches the rental selector when everything is priced", () => {
+    // In all-priced markets both selectors name the same offer: the shared
+    // selector stays the rental's primary source; the fallback only fires
+    // when no offer qualifies on price.
+    const offers = [
+      { id: 10, rentable: true, reliability2: 0.9, dphTotal: 1.0 },
+      { id: 30, rentable: true, reliability2: 0.99, dphTotal: 1.5 },
+    ];
+    expect(pickBestRentableOffer(offers)?.id).toBe(pickBestOffer(offers)?.id);
+  });
+});
+
+describe("clusterById", () => {
+  it("round-trips a table row", () => {
+    expect(clusterById("h100sxmx2")).toMatchObject({
+      gpuName: "H100 SXM",
+      numGpus: 2,
+      costHrUsd: 5.0,
+      note: "optimal",
+    });
+  });
+});

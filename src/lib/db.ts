@@ -78,13 +78,28 @@ function openLocalDb(): SqliteDb {
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
-  db.exec(SCHEMA);
-  for (const sql of MIGRATIONS) {
+  // Same ordered sequence as the D1 path, same per-statement tolerance AND
+  // the same visibility: a non-tolerance failure here is how a half-applied
+  // declaration would go unnoticed.
+  const execTolerant = (sql: string) => {
     try {
       db.exec(sql);
-    } catch {
-      // duplicate column / already applied
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (!/duplicate column|already exists/i.test(message)) {
+        console.error("schema statement failed", { sql: sql.slice(0, 120), message });
+      }
     }
+  };
+  for (const sql of sqlStatements(SCHEMA)) execTolerant(sql);
+  for (const sql of MIGRATIONS) execTolerant(sql);
+  const live = new Set(
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
+      .map((r) => r.name),
+  );
+  const missing = DECLARED_TABLES.filter((t) => !live.has(t));
+  if (missing.length > 0) {
+    console.error("schema mismatch: declared tables missing from the database", { missing });
   }
   return db;
 }
@@ -133,30 +148,116 @@ function d1Driver(d1: D1Like): Db {
 
 let d1SchemaReady: Promise<unknown> | null = null;
 
+/**
+ * Split a SQL script into executable statements.
+ *
+ * Comments MUST be stripped before splitting: a `--` comment whose prose
+ * contains a semicolon otherwise splits the text mid-sentence and the tail
+ * (ordinary English words) is handed to prepare() as SQL. That failed the
+ * whole D1 schema batch, so every table after the offending comment was never
+ * created. None of this project's DDL puts `--` inside a string literal.
+ */
+export function sqlStatements(sql: string): string[] {
+  return sql
+    .split("\n")
+    .map((line) => {
+      const comment = line.indexOf("--");
+      return comment === -1 ? line : line.slice(0, comment);
+    })
+    .join("\n")
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Everything the schema module owns: the declared tables and columns, the
+ * order changes are applied, and the check that the live database matches the
+ * declaration. Both drivers run this same sequence.
+ */
+
+/**
+ * Tables this application requires. Kept beside the declaration so a boot can
+ * compare the two; a table missing here is a bug in this file, not in a
+ * deployment.
+ */
+export const DECLARED_TABLES = [
+  "users",
+  "purchases",
+  "credit_txns",
+  "chats",
+  "messages",
+  "app_seeds",
+  "chat_locks",
+  "linked_accounts",
+  "offered_models",
+  "gpu_balances",
+  "user_pods",
+  "gpu_start_leases",
+] as const;
+
+/**
+ * Apply one statement list in order, tolerating only "already applied".
+ *
+ * Sequential, never `Promise.all`: dependent DDL (create a table, then add a
+ * column to it) has no order guarantee across separate requests. Not one batch
+ * either: `ALTER TABLE ADD COLUMN` has no `IF NOT EXISTS` form, and a
+ * duplicate-column error aborts an entire D1 batch, so tolerance has to be per
+ * statement. See docs/research/sql-portability.md §4.
+ */
+async function runSequential(
+  statements: readonly string[],
+  run: (sql: string) => Promise<unknown>,
+): Promise<void> {
+  for (const sql of statements) {
+    try {
+      await run(sql);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/duplicate column|already exists/i.test(message)) continue;
+      console.error("schema statement failed", { sql: sql.slice(0, 120), message });
+    }
+  }
+}
+
+/** Log the declared tables the live database is missing. Never throws. */
+async function verifyDeclaredTables(listTables: () => Promise<string[]>): Promise<void> {
+  try {
+    const live = new Set(await listTables());
+    const missing = DECLARED_TABLES.filter((t) => !live.has(t));
+    if (missing.length > 0) {
+      console.error("schema mismatch: declared tables missing from the database", { missing });
+    }
+  } catch (e) {
+    console.error("schema mismatch check failed", { error: (e as Error).message });
+  }
+}
+
 function ensureD1Schema(d1: D1Like): Promise<unknown> {
   // Idempotent (CREATE ... IF NOT EXISTS); runs once per isolate. Cheap on
   // cold start; a real migration workflow can replace this later.
-  d1SchemaReady ??= d1
-    .batch(
-      SCHEMA.split(";")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((sql) => d1.prepare(sql)),
-    )
-    .then(() => applyD1Migrations(d1))
-    .catch((e) => {
-      d1SchemaReady = null;
-      throw e;
+  d1SchemaReady ??= (async () => {
+    await runSequential(sqlStatements(SCHEMA), (sql) => d1.prepare(sql).run());
+    await runSequential(MIGRATIONS, (sql) => d1.prepare(sql).run());
+    await verifyDeclaredTables(async () => {
+      const res = await d1
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all<{ name: string }>();
+      return (res.results ?? []).map((r) => r.name);
     });
+  })().catch((e) => {
+    d1SchemaReady = null;
+    throw e;
+  });
   return d1SchemaReady;
 }
 
 /**
- * Column additions applied idempotently on top of SCHEMA for databases created
- * before the column existed. Duplicate-column errors are tolerated (the column
- * already exists from SCHEMA on fresh databases).
+ * Ordered changes applied on top of SCHEMA. Exported so the migration pass can
+ * be exercised through the module's interface (replay on a warm database)
+ * rather than by reaching into its internals.
  */
-const MIGRATIONS = [
+export const MIGRATIONS = [
   "ALTER TABLE purchases ADD COLUMN nonce TEXT",
   // Page-open metering clock (ms timestamp of last presence billing tick).
   "ALTER TABLE users ADD COLUMN open_billed_at INTEGER",
@@ -168,13 +269,30 @@ const MIGRATIONS = [
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
   // Provider profile picture URL captured at link time (avatar fallback).
   "ALTER TABLE linked_accounts ADD COLUMN provider_picture TEXT",
+  // Per-GPU credit packs: purchases carry the cluster they price against,
+  // seconds land in gpu_balances instead of the shared users.balance_seconds.
+  "ALTER TABLE purchases ADD COLUMN cluster_id TEXT",
+  // The My GPU model the buyer selected: auto-rent serves this model
+  // (falling back to the cluster default when unset) after confirmation.
+  "ALTER TABLE purchases ADD COLUMN model_id TEXT",
+  // Which offered model the rental serves (an admin-added repo, not just the built-in).
+  "ALTER TABLE user_pods ADD COLUMN model_id TEXT",
+  // Account role. New rows get 'standard' from the column default; the seed
+  // below pins the operator account to 'admin' (idempotent).
+  "ALTER TABLE users ADD COLUMN account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin'))",
+  // Seed the operator flag exactly once, and only once the account exists.
+  // Inferring "already seeded" from the users table fails: after a deliberate
+  // demotion "no admin exists" is true again and the seed would re-promote, so
+  // the marker carries the decision. The same pair runs again when an account
+  // is created, so a fresh database promotes the operator on first signup
+  // rather than waiting for an unrelated later boot.
+  ...operatorSeedStatements(),
+  "ALTER TABLE chat_locks ADD COLUMN token TEXT NOT NULL DEFAULT ''",
+  // Per-user start reservation: exactly one lifecycle.start creates at a time
+  // (two racing purchases both see the pod off; the loser must not create).
+  "CREATE TABLE IF NOT EXISTS gpu_start_leases (\n  user_id TEXT PRIMARY KEY REFERENCES users(id),\n  lease_id TEXT NOT NULL,\n  expires_at INTEGER NOT NULL\n)",
 ];
 
-function applyD1Migrations(d1: D1Like): Promise<unknown> {
-  return Promise.all(
-    MIGRATIONS.map((sql) => d1.prepare(sql).run().catch(() => undefined)),
-  );
-}
 
 async function getD1(): Promise<D1Like | null> {
   try {
@@ -216,6 +334,7 @@ CREATE TABLE IF NOT EXISTS users (
   open_billed_at INTEGER,
   avatar TEXT,
   username TEXT,
+  account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin')),
   created_at INTEGER NOT NULL
 );
 
@@ -230,7 +349,9 @@ CREATE TABLE IF NOT EXISTS purchases (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','expired','underpaid')),
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
-  nonce TEXT
+  nonce TEXT,
+  model_id TEXT,
+  cluster_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS credit_txns (
@@ -262,8 +383,17 @@ CREATE INDEX IF NOT EXISTS idx_txns_user ON credit_txns(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, created_at);
 
+-- One-shot records of work that must happen exactly once per database.
+CREATE TABLE IF NOT EXISTS app_seeds (
+  name TEXT PRIMARY KEY,
+  applied_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS chat_locks (
   user_id TEXT PRIMARY KEY REFERENCES users(id),
+  -- Opaque owner token: only the stream that acquired the lock may extend or
+  -- release it. A superseded holder's write matches nothing.
+  token TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 );
 
@@ -281,7 +411,66 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_linked_provider_account ON linked_accounts(provider, provider_account_id);
-`;
+
+-- Models the portal's "Model to run" select offers, managed from /admin.
+CREATE TABLE IF NOT EXISTS offered_models (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  hf_repo TEXT,
+  cluster_ids TEXT NOT NULL,
+  config TEXT,
+  created_at INTEGER NOT NULL
+);
+
+-- Per-GPU credit packs: prepaid instance-time balances per user+cluster.
+CREATE TABLE IF NOT EXISTS gpu_balances (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  cluster_id TEXT NOT NULL,
+  balance_seconds INTEGER NOT NULL DEFAULT 0 CHECK (balance_seconds >= 0),
+  PRIMARY KEY (user_id, cluster_id)
+);
+
+-- The user's dedicated vast.ai instance, 0..1 at a time. Uptime billing
+-- advances billed_upto; the UserPodController alarm loop debits gpu_balances
+-- and destroys the instance on idle or zero balance (state back to 'off').
+CREATE TABLE IF NOT EXISTS user_pods (
+  user_id TEXT PRIMARY KEY REFERENCES users(id),
+  cluster_id TEXT NOT NULL,
+  instance_id INTEGER,
+  state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off','starting','running')),
+  endpoint TEXT,
+  api_key TEXT,
+  model_id TEXT,
+  billed_upto INTEGER,
+  last_activity_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- Per-user start reservation (startGpuPod): one instance creation at a time
+-- while the pod row still reads off. The lease is self-expiring, so a crashed
+-- holder cannot wedge future starts.
+CREATE TABLE IF NOT EXISTS gpu_start_leases (
+  user_id TEXT PRIMARY KEY REFERENCES users(id),
+  lease_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);`;
+
+/**
+ * Promotion statements for the operator flag, run when the account appears.
+ *
+ * The migration pass claims its marker on the first boot, which on a fresh
+ * database happens before anyone has signed up. A later migration pass would
+ * never promote the operator, so the same guarded pair is exposed here and
+ * called whenever an account is created. Both statements are no-ops once the
+ * marker is claimed, so this cannot re-promote a deliberate demotion.
+ */
+export function operatorSeedStatements(): string[] {
+  return [
+    "UPDATE users SET account_type = 'admin' WHERE email = 'peskycipher@gmail.com' AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
+    "INSERT INTO app_seeds (name, applied_at) SELECT 'operator_admin', CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE EXISTS (SELECT 1 FROM users WHERE email = 'peskycipher@gmail.com') AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
+  ];
+}
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;

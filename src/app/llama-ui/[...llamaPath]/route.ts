@@ -1,11 +1,10 @@
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { touchModelActivity, beginModelStream } from "@/lib/inference";
+import { touchModelActivity } from "@/lib/inference";
 import {
-  billedStreamGate,
-  BilledStream,
   openAiSseDelta,
+  openBilledRequest,
   persistAssistantMessage,
-} from "@/lib/billed-stream";
+} from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
 import { track } from "@/lib/telemetry";
 import { llamaBase } from "@/lib/vast";
@@ -130,7 +129,7 @@ export async function GET(
  * Billing-gated pass-through of an OpenAI streaming completion.
  * Lifecycle (per-user lock, balance gate, stop-loss capped at pre-stream
  * balance, lease touches, page-clock pause/resume, metered debit) lives in
- * lib/billed-stream.ts, identical to /api/chat. Differences from /api/chat:
+ * lib/chat/billed-stream.ts, identical to /api/chat. Differences from /api/chat:
  * the SSE payload is passed through byte-identical (the WebUI is a native
  * OpenAI SSE client), and threads live browser-side — we persist only a flat
  * audit transcript (one chat row per completion).
@@ -140,11 +139,6 @@ async function proxyBillingCompletion(
   userId: string,
   llamaPath: string,
 ): Promise<Response> {
-  // One stream per account + credit gate, shared with /api/chat.
-  const gate = await billedStreamGate("llamaproxy", userId);
-  if (gate instanceof Response) return gate;
-  const balance = gate.balance;
-
   const rawBody = (await request.json().catch(() => null)) as Record<
     string,
     unknown
@@ -154,40 +148,44 @@ async function proxyBillingCompletion(
   const userText = lastUserText(rawBody.messages as ChatMsg[] | undefined);
 
   const db = await getDb();
-  const chatId = newId("chat");
-  await db.run(
-    "INSERT INTO chats (id, user_id, title, created_at) VALUES (?,?,?,?)",
-    chatId,
-    userId,
-    userText.slice(0, 60) || "proxy chat",
-    Date.now(),
-  );
-  if (userText) {
-    await db.run(
-      "INSERT INTO messages (id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)",
-      newId("msg"),
-      chatId,
-      "user",
-      userText.slice(0, 16000),
-      Date.now(),
-    );
-  }
-
-  // Lifecycle (stop-loss abort, lock/lease heartbeat, metered debit, page-clock
-  // resume, lock release) lives in lib/billed-stream.ts; this route supplies
-  // only the audit-row persistence and completed event via the finalize callback.
-  const bs = new BilledStream({
+  // The billed-request module owns the target, the lock, the gate, the audit
+  // thread, and the stream lifecycle — the same module /api/chat uses, so the
+  // two routes cannot bill differently.
+  const request_ = await openBilledRequest({
     source: "llamaproxy",
     userId,
-    chatId,
-    balance,
-    debitRef: `llamaproxy:${chatId}`,
+    chatId: null,
+    debitRef: (id) => `llamaproxy:${id}`,
+    openThread: async () => {
+      const chatId = newId("chat");
+      await db.run(
+        "INSERT INTO chats (id, user_id, title, created_at) VALUES (?,?,?,?)",
+        chatId,
+        userId,
+        userText.slice(0, 60) || "proxy chat",
+        Date.now(),
+      );
+      if (userText) {
+        await db.run(
+          "INSERT INTO messages (id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)",
+          newId("msg"),
+          chatId,
+          "user",
+          userText.slice(0, 16000),
+          Date.now(),
+        );
+      }
+      return chatId;
+    },
   });
+  if (request_ instanceof Response) return request_;
+  const { gpu, chatId, stream: bs, cleanup } = request_;
+
   const startedAt = Date.now();
   let assistantContent = "";
 
-  const cleanup = async () => {
-    await bs.cleanup(async (billed) => {
+  const finish = async () => {
+    await cleanup(async (billed) => {
       await persistAssistantMessage(
         db,
         chatId,
@@ -203,9 +201,16 @@ async function proxyBillingCompletion(
     });
   };
 
-  const upstream = await fetch(`${await llamaBase()}/${llamaPath}`, {
+  const base = gpu ? gpu.base : await llamaBase();
+  const headers = gpu
+    ? { "content-type": "application/json", authorization: `Bearer ${gpu.apiKey}` }
+    : await upstreamAuth({ "content-type": "application/json" });
+  if (gpu) {
+    rawBody.model = gpu.model; // must match the instance's served alias
+  }
+  const upstream = await fetch(`${base}/${llamaPath}`, {
     method: "POST",
-    headers: await upstreamAuth({ "content-type": "application/json" }),
+    headers,
     body: JSON.stringify(rawBody),
     signal: bs.aborter.signal,
   });
@@ -215,18 +220,15 @@ async function proxyBillingCompletion(
       "app.chat.id": chatId,
       "app.upstream_status": upstream.status,
     });
-    await bs.cleanup(); // no meter yet — teardown only
+    await finish(); // no meter yet — teardown only
     return new Response(upstream.body, {
       status: upstream.status,
       headers: passthroughHeaders(upstream),
     });
   }
 
-  // Warmup has to have happened BEFORE the model call for billing parity with
-  // /api/chat — but llama-server already accepted the stream. Warmup here is
-  // a no-op confirmation (pod is up because the upstream responded); the pod
-  // lifecycle lease is registered for the full request.
-  beginModelStream(userId);
+  // The pod lifecycle lease was registered when the request opened, so it
+  // covers the whole request here exactly as it does for /api/chat.
 
   const decoder = new TextDecoder();
   const passthroughStream = new TransformStream<Uint8Array, Uint8Array>({
@@ -242,7 +244,7 @@ async function proxyBillingCompletion(
       controller.enqueue(chunk);
     },
     flush() {
-      void cleanup();
+      void finish();
     },
   });
 

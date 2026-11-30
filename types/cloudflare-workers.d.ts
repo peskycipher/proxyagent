@@ -47,4 +47,6 @@ interface CloudflareEnv {
   // Cast at the call site to the concrete PodController type (types/ must
   // stay import-free — see the header note).
   POD_CONTROLLER?: DurableObjectNamespace<object>;
+  // Dedicated-instance actors, one per user (lib/gpu/control.ts).
+  USER_POD_CONTROLLER?: DurableObjectNamespace<object>;
 }

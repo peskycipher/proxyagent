@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import PurchaseCard from "@/components/payment/purchase-card";
-import type { Tier } from "@/components/payment/purchase-card";
+import type { Tier } from "@/lib/payment-display";
 
 /**
  * Buy-credits modal: the portal's payment card, rendered over the chat page

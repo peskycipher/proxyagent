@@ -1,20 +1,15 @@
 import { z } from "zod";
 import { requireUser, unauthorized } from "@/lib/route-session";
 import { balanceSeconds } from "@/lib/credits";
+import { ensureModelUp, modelChat, touchModelActivity } from "@/lib/inference";
 import {
-  ensureModelUp,
-  modelChat,
-  touchModelActivity,
-  beginModelStream,
-} from "@/lib/inference";
-import {
-  billedStreamGate,
-  BilledStream,
   openAiSseDelta,
+  openBilledRequest,
   persistAssistantMessage,
-} from "@/lib/billed-stream";
+} from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
-import { historyBudgets, trimHistory } from "@/lib/chat-history";
+import { gpuBalance } from "@/lib/gpu/store";
+import { historyBudgets, trimHistory } from "@/lib/chat/chat-history";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
 
@@ -35,13 +30,6 @@ export async function POST(req: Request) {
   }
   const { chatId, message } = parsed.data;
 
-  // One stream at a time per account (chat_locks TTL row — no parallel
-  // double-burn of credits, across instances and after crashes) plus a
-  // paid-credit gate; shared with /llama-ui (lib/billed-stream.ts).
-  const gate = await billedStreamGate("chat", userId);
-  if (gate instanceof Response) return gate;
-  const balance = gate.balance;
-
   const db = await getDb();
   const chatRow = chatId
     ? await db.get<{ id: string }>(
@@ -51,6 +39,20 @@ export async function POST(req: Request) {
       )
     : undefined;
   const effectiveChatId = chatRow?.id ?? newId("chat");
+
+  // Target, lock, credit gate, and stream lifecycle are the billed-request
+  // module's job. The gate runs BEFORE anything is written: a refused send must
+  // not leave a chat row, a user message, or a request-count behind, and the
+  // next request must not see a question the model never answered.
+  const request = await openBilledRequest({
+    source: "chat",
+    userId,
+    chatId: effectiveChatId,
+    debitRef: (id) => `chat:${id}`,
+  });
+  if (request instanceof Response) return request;
+  const { gpu, stream: bs, cleanup: streamCleanup } = request;
+
   if (!chatRow) {
     await db.run(
       "INSERT INTO chats (id, user_id, title, created_at) VALUES (?,?,?,?)",
@@ -81,7 +83,7 @@ export async function POST(req: Request) {
     "SELECT role, content FROM messages WHERE chat_id = ? ORDER BY created_at ASC",
     effectiveChatId,
   );
-  // Bound the prompt: newest messages win (see lib/chat-history.ts) so long
+  // Bound the prompt: newest messages win (see lib/chat/chat-history.ts) so long
   // chats cannot overflow the model context or bloat every request.
   const history = trimHistory(
     allHistory,
@@ -90,16 +92,6 @@ export async function POST(req: Request) {
   );
 
   const encoder = new TextEncoder();
-  // Lifecycle (stop-loss abort, lock/lease heartbeat, metered debit, page-clock
-  // resume, lock release) lives in lib/billed-stream.ts; this route supplies
-  // the transcript persistence and SSE protocol via the finalize callback.
-  const bs = new BilledStream({
-    source: "chat",
-    userId,
-    chatId: effectiveChatId,
-    balance,
-    debitRef: `chat:${effectiveChatId}`,
-  });
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (event: string, data: unknown) => {
@@ -112,7 +104,7 @@ export async function POST(req: Request) {
       let sentThinking = false; // one "thinking" status per reasoning burst
 
       const cleanup = async () => {
-        await bs.cleanup(async (billed) => {
+        await streamCleanup(async (billed) => {
           await persistAssistantMessage(
             db,
             effectiveChatId,
@@ -122,7 +114,9 @@ export async function POST(req: Request) {
           send("done", {
             billedSeconds: billed,
             chatId: effectiveChatId,
-            balanceSeconds: await balanceSeconds(userId),
+            balanceSeconds: gpu
+              ? await gpuBalance(userId, gpu.clusterId)
+              : await balanceSeconds(userId),
           });
           track("chat.completed", {
             "app.user.id": userId,
@@ -140,18 +134,21 @@ export async function POST(req: Request) {
       };
 
       try {
-        // Register the stream with the pod controller (idle-stop lease) for
-        // the whole request, including warmup.
-        beginModelStream(userId);
-
         // 1) Model warmup with live status events (pod start can take minutes).
-        await ensureModelUp(
-          (msg) => send("status", { status: msg }),
-          bs.aborter.signal,
-        );
+        //     A dedicated instance is already up — no warmup poll.
+        if (!gpu) {
+          await ensureModelUp(
+            (msg) => send("status", { status: msg }),
+            bs.aborter.signal,
+          );
+        }
 
         // 2) Stream from the active provider (OpenAI-compatible /v1/chat/completions).
-        const upstreamRes = await modelChat(history, bs.aborter.signal);
+        const upstreamRes = await modelChat(
+          history,
+          bs.aborter.signal,
+          gpu ? { base: gpu.base, apiKey: gpu.apiKey, model: gpu.model } : undefined,
+        );
         if (!upstreamRes.ok || !upstreamRes.body) {
           logger.error("model upstream error", {
             chatId: effectiveChatId,
@@ -180,7 +177,9 @@ export async function POST(req: Request) {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          touchModelActivity();
+          // Dedicated: the BilledStream heartbeat owns the idle-deadline
+          // touch — a DO call per chunk would hammer the actor.
+          if (!gpu) touchModelActivity();
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
           buffer = lines.pop() ?? "";
@@ -195,11 +194,11 @@ export async function POST(req: Request) {
               assistantContent += delta.content;
               send("token", { text: delta.content });
             } else if (delta.reasoning_content && !sentThinking) {
-              // The new box (vast instance 54266365) serves Qwen3 with
-              // enable_thinking + --reasoning-effort xhigh, so replies open
-              // with (possibly minutes of) reasoning_content deltas before
-              // the first content token. Show one status line so the wait
-              // reads as activity; never persist reasoning into the message.
+              // The Modal qwen38 server (Qwen3.8-Flash-Next) answers with
+              // thinking enabled, so replies can open with reasoning_content
+              // deltas before the first content token. Show one status line so
+              // the wait reads as activity; never persist reasoning into the
+              // message.
               sentThinking = true;
               send("status", { status: "model is thinking" });
             }

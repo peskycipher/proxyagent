@@ -20,6 +20,10 @@
       {
         "name": "POD_CONTROLLER",
         "class_name": "PodController"
+      },
+      {
+        "name": "USER_POD_CONTROLLER",
+        "class_name": "UserPodController"
       }
     ]
   },
@@ -33,6 +37,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["PodController"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["UserPodController"]
     }
   ],
   "observability": {

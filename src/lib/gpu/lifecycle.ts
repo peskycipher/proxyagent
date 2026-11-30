@@ -41,6 +41,12 @@ export interface GpuStatus {
   endpoint: string | null;
   balanceSeconds: number;
   lastActivityAt: number | null;
+  /**
+   * Seconds until the idle rule would destroy the instance, or null when no
+   * rental is running. Computed here because the window comes from server
+   * config; the client shows it, it does not know it.
+   */
+  idleSecondsLeft: number | null;
 }
 
 export class GpuStartError extends Error {}
@@ -296,6 +302,12 @@ async function destroyQuietly(
  * because a caller cannot tell the difference.
  */
 async function rentalStatus(userId: string, row: GpuPodRow | undefined | null): Promise<GpuStatus> {
+  const running = !!row && row.state === "running";
+  // Same deadline the reconcile tick enforces, so the warning a user sees and
+  // the destruction that follows cannot disagree.
+  const idleMs = running && row.last_activity_at
+    ? row.last_activity_at + gpuIdleTimeoutMs() - Date.now()
+    : null;
   return {
     state: row?.state ?? "off",
     clusterId: row?.cluster_id ?? null,
@@ -303,6 +315,7 @@ async function rentalStatus(userId: string, row: GpuPodRow | undefined | null): 
     endpoint: row?.endpoint ?? null,
     balanceSeconds: row ? await gpuBalance(userId, row.cluster_id) : 0,
     lastActivityAt: row?.last_activity_at ?? null,
+    idleSecondsLeft: idleMs === null ? null : Math.max(0, Math.floor(idleMs / 1000)),
   };
 }
 

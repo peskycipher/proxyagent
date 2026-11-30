@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import PurchaseCard from "@/components/payment/purchase-card";
 import { fmt } from "@/lib/payment-display";
+import { rentalClock } from "@/lib/gpu/rental-clock";
 import type { ClusterView } from "@/lib/gpu/catalog";
 
 /** The wire row is the projection itself; there is no second shape to drift. */
@@ -30,6 +31,8 @@ interface Pod {
   endpoint: string | null;
   balanceSeconds: number;
   lastActivityAt: number | null;
+  /** Server-computed: seconds until the idle rule stops the instance. */
+  idleSecondsLeft: number | null;
 }
 interface Options {
   enabled: boolean;
@@ -42,10 +45,6 @@ interface Options {
 /** Whole cents to a dollars label. The projection carries cents, so every
  *  price goes through this one conversion. */
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-
-/** Warn once the pack has under this much paid time left (five minutes); the
- *  modal polls every 10 s, so the notice appears well before the teardown. */
-const TEARDOWN_WARN_SECONDS = 300;
 
 export default function MyGpuModal({ onClose }: { onClose: () => void }) {
   const [opts, setOpts] = useState<Options | null>(null);
@@ -107,6 +106,13 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
   const cluster = clusters.find((c) => c.id === clusterId);
   const balance = balances[clusterId] ?? 0;
   const rentedHere = pod && pod.state !== "off" && pod.clusterId === clusterId;
+  // What is left to spend and which rule ends the rental. One module owns that
+  // arithmetic; the modal renders its answer.
+  const clock = rentalClock({
+    balanceSeconds: balance,
+    rateCents: cluster?.rateCents ?? null,
+    idleSecondsLeft: pod?.idleSecondsLeft ?? null,
+  });
   /** No qualifying live price: rows stay, price slots and checkout go. */
   const quoteUnavailable = !!cluster && cluster.packs === null;
 
@@ -227,7 +233,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       )}{" "}
                       · paid time left: {fmt(balance)}
                       {balance > 0 && cluster.rateCents !== null
-                        ? ` (${usd(cluster.rateCents)}/h · runs out after ${Math.floor(balance / 3600)}h, then tears down)`
+                        ? ` (${usd(cluster.rateCents)}/h · runs out after ${clock.hoursLeft}h, then tears down)`
                         : ""}
                     </span>
                   </div>
@@ -260,16 +266,10 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
 
                 {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}
 
-                {rentedHere && pod && pod.state === "running" && balance > 0 && (
-                  // The tick destroys the instance the moment the pack hits zero,
-                  // and it bills while idle too. Say so while there is still time
-                  // to top up, rather than letting it vanish under a live chat.
-                  balance <= TEARDOWN_WARN_SECONDS ? (
-                    <div className="error" style={{ marginTop: 12 }}>
-                      {fmt(balance)} of paid time left — buy more now or the instance is
-                      destroyed automatically, ending chats served by it.
-                    </div>
-                  ) : null
+                {rentedHere && pod && pod.state === "running" && clock.warning && (
+                  // The clock module owns when this shows and which rule it
+                  // names; the modal only renders what it says.
+                  <div className="error" style={{ marginTop: 12 }}>{clock.warning}</div>
                 )}
 
                 <div style={{ marginTop: 16, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>

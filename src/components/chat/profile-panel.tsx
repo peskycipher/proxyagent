@@ -1,22 +1,8 @@
 import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { LOW_BALANCE_SECONDS } from "./types";
+import { fmt } from "@/lib/payment-display";
 import type { RefObject } from "react";
-
-/** Renders a seconds balance as a full breakdown, e.g. "1h 23m 45s". Hours break up into days after 23h; days into months (30d) once a full month is reached, and into years after 364d. */
-function formatBalance(totalSeconds: number): string {
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = Math.floor(totalSeconds % 60);
-  const d = Math.floor(h / 24);
-  if (d >= 365) {
-    const rem = d % 365;
-    return `${Math.floor(d / 365)}y ${Math.floor(rem / 30)}mo ${rem % 30}d ${h % 24}h ${m}m ${s}s`;
-  }
-  if (d >= 30) return `${Math.floor(d / 30)}mo ${d % 30}d ${h % 24}h ${m}m ${s}s`;
-  if (h >= 24) return `${d}d ${h % 24}h ${m}m ${s}s`;
-  return `${h}h ${m}m ${s}s`;
-}
 
 /**
  * Sidebar footer: avatar (opens the menu) + account + balance chip +
@@ -75,7 +61,7 @@ export default function ProfilePanel({
             <div
               className={`countdown-time${balance > 0 ? (balance < LOW_BALANCE_SECONDS ? " low" : "") : " spent"}`}
             >
-              {formatBalance(balance)}
+              {fmt(balance)}
             </div>
           )}
         </div>

@@ -265,7 +265,7 @@ export default function PurchaseCard({
             ? "Creating…"
             : selectedTier.cents < 0
               ? "Select a model and GPU cluster first"
-              : `Buy ${selectedHours}h — $${(selectedTier.cents / 100).toFixed(2)} in ${coinLabel(coin)}`}
+              : `Buy ${selectedHours}h — ${fmtPrice(selectedTier.cents)} in ${coinLabel(coin)}`}
         </button>
       )}
       {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}

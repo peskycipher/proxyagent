@@ -133,16 +133,33 @@ function d1Driver(d1: D1Like): Db {
 
 let d1SchemaReady: Promise<unknown> | null = null;
 
+/**
+ * Split a SQL script into executable statements.
+ *
+ * Comments MUST be stripped before splitting: a `--` comment whose prose
+ * contains a semicolon otherwise splits the text mid-sentence and the tail
+ * (ordinary English words) is handed to prepare() as SQL. That failed the
+ * whole D1 schema batch, so every table after the offending comment was never
+ * created. None of this project's DDL puts `--` inside a string literal.
+ */
+export function sqlStatements(sql: string): string[] {
+  return sql
+    .split("\n")
+    .map((line) => {
+      const comment = line.indexOf("--");
+      return comment === -1 ? line : line.slice(0, comment);
+    })
+    .join("\n")
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 function ensureD1Schema(d1: D1Like): Promise<unknown> {
   // Idempotent (CREATE ... IF NOT EXISTS); runs once per isolate. Cheap on
   // cold start; a real migration workflow can replace this later.
   d1SchemaReady ??= d1
-    .batch(
-      SCHEMA.split(";")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((sql) => d1.prepare(sql)),
-    )
+    .batch(sqlStatements(SCHEMA).map((sql) => d1.prepare(sql)))
     .then(() => applyD1Migrations(d1))
     .catch((e) => {
       d1SchemaReady = null;
@@ -196,7 +213,20 @@ const MIGRATIONS = [
 
 function applyD1Migrations(d1: D1Like): Promise<unknown> {
   return Promise.all(
-    MIGRATIONS.map((sql) => d1.prepare(sql).run().catch(() => undefined)),
+    MIGRATIONS.map((sql) =>
+      d1
+        .prepare(sql)
+        .run()
+        // Expected: "duplicate column name" / "already exists" on re-run.
+        // Anything else (syntax, missing table) must be visible, not silent:
+        // a swallowed error here is how missing tables went unnoticed.
+        .catch((e: unknown) => {
+          const message = e instanceof Error ? e.message : String(e);
+          if (!/duplicate column|already exists/i.test(message)) {
+            console.error("d1 migration failed", { sql: sql.slice(0, 120), message });
+          }
+        }),
+    ),
   );
 }
 

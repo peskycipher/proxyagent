@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { acceptedCoins, convertUsdToCoin, createCharge, getQrcode, payoutWalletFor } from "@/lib/gateway";
+import { convertUsdToCoin, createCharge, getQrcode, payoutWalletFor, purchasableCoins } from "@/lib/gateway";
+import {
+  BTCPAY_COINS,
+  amountFromSmallestUnit,
+  btcpayConfig,
+  createInvoice,
+  invoicePaymentMethods,
+} from "@/lib/btcpay";
 import { createPurchase, attachCharge } from "@/lib/purchases";
 import { tierFor } from "@/lib/pricing";
 import { logger } from "@/lib/logger";
@@ -26,8 +33,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "unknown block size" }, { status: 400 });
   }
 
-  const payout = payoutWalletFor(coin);
-  if (!payout) {
+  // One rail per coin: BTCPay pays XMR, CryptAPI pays everything else and
+  // needs a payout wallet from the environment.
+  const viaBtcpay = BTCPAY_COINS.includes(coin);
+  const payout = viaBtcpay ? null : payoutWalletFor(coin);
+  if (viaBtcpay ? !btcpayConfig() : !payout) {
     return NextResponse.json({ error: "coin not supported" }, { status: 400 });
   }
 
@@ -60,7 +70,39 @@ export async function POST(req: Request) {
   if (!secret) return NextResponse.json({ error: "gateway not configured" }, { status: 500 });
   const callbackUrl = `${base}/api/webhooks/gateway/${secret}?invoice=${encodeURIComponent(purchase.id)}&nonce=${nonce}`;
 
+  if (viaBtcpay) {
+    const cfg = btcpayConfig();
+    if (!cfg) return NextResponse.json({ error: "coin not supported" }, { status: 400 });
+    try {
+      const invoice = await createInvoice(purchase.amount_usd_cents, {
+        purchaseId: purchase.id,
+        redirectUrl: `${base}/portal`,
+        cfg,
+      });
+      // BTCPay assigns the address; read it back so the panel shows one
+      // address with the exact amount, exactly like the CryptAPI path.
+      const [method] = await invoicePaymentMethods(cfg, invoice.id, coin);
+      if (!method) throw new Error(`no ${coin.toUpperCase()} payment method on the invoice`);
+      const coinAmount = amountFromSmallestUnit(method.amount, coin);
+      await attachCharge(purchase.id, method.destination, invoice.id);
+      // Monero has no address QR endpoint here; the address is the payload.
+      return NextResponse.json({
+        purchaseId: purchase.id,
+        addressIn: method.destination,
+        amountUsdCents: purchase.amount_usd_cents,
+        seconds: purchase.seconds,
+        minimumTransactionCoin: 0,
+        qrCode: null,
+        coinAmount,
+      });
+    } catch (e) {
+      logger.error("btcpay invoice failed", { error: (e as Error).message });
+      return NextResponse.json({ error: "payment gateway error — try again" }, { status: 502 });
+    }
+  }
+
   try {
+    if (!payout) return NextResponse.json({ error: "coin not supported" }, { status: 400 });
     const charge = await createCharge({ coin, payoutAddress: payout, callbackUrl });
     await attachCharge(purchase.id, charge.addressIn);
     // CryptAPI best practice (ecommerce flow): show the USD price converted to
@@ -105,5 +147,5 @@ export async function POST(req: Request) {
 export async function GET() {
   const user = await requireUser();
   if (!user) return unauthorized();
-  return NextResponse.json({ coins: acceptedCoins() });
+  return NextResponse.json({ coins: purchasableCoins() });
 }

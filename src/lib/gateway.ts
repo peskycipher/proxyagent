@@ -1,4 +1,5 @@
 import { createVerify } from "node:crypto";
+import { BTCPAY_COINS, btcpayConfig } from "@/lib/btcpay";
 
 /**
  * CryptAPI (BlockBee) custom payment flow.
@@ -166,6 +167,16 @@ export function acceptedCoins(): string[] {
   return Object.entries(process.env)
     .filter(([k, v]) => k.startsWith("CRYPTAPI_WALLETS_") && v)
     .map(([k]) => k.replace("CRYPTAPI_WALLETS_", "").toLowerCase());
+}
+
+/**
+ * Every coin the UI may offer: the CryptAPI wallets plus the coins paid
+ * through a configured BTCPay store. Kept here so the portal, the chat card,
+ * and /api/purchases cannot disagree about what is purchasable.
+ */
+export function purchasableCoins(): string[] {
+  const btcpay = btcpayConfig() ? BTCPAY_COINS : [];
+  return [...new Set([...acceptedCoins(), ...btcpay])];
 }
 
 export function payoutWalletFor(coin: string): string | undefined {

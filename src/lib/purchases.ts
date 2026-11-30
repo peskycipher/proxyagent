@@ -49,8 +49,22 @@ export async function createPurchase(
   return row;
 }
 
-export async function attachCharge(purchaseId: string, addressIn: string): Promise<void> {
-  await (await getDb()).run("UPDATE purchases SET address_in = ? WHERE id = ?", addressIn, purchaseId);
+/**
+ * Record where the payment goes. `gatewayRef` is the rail's own id for the
+ * charge (a BTCPay invoice id); confirmPurchase overwrites it with the
+ * settlement reference, so it is only readable while the purchase is pending.
+ */
+export async function attachCharge(
+  purchaseId: string,
+  addressIn: string,
+  gatewayRef?: string,
+): Promise<void> {
+  await (await getDb()).run(
+    "UPDATE purchases SET address_in = ?, gateway_ref = COALESCE(?, gateway_ref) WHERE id = ?",
+    addressIn,
+    gatewayRef ?? null,
+    purchaseId,
+  );
 }
 
 /** Mark a stale purchase expired (only pending purchases can expire). */

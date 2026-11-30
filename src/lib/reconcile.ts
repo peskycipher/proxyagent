@@ -1,4 +1,5 @@
 import { coinToUsd, getGatewayLogs, usdCentsFromConvertJson } from "@/lib/gateway";
+import { BTCPAY_COINS, btcpayConfig, invoiceStatus } from "@/lib/btcpay";
 import { confirmPurchase, expirePurchase, getPurchase } from "@/lib/purchases";
 
 /**
@@ -37,6 +38,32 @@ function callbackUrlFor(purchase: { id: string; nonce: string | null }): string 
 export async function reconcilePurchase(purchaseId: string): Promise<ReconcileResult> {
   const purchase = await getPurchase(purchaseId);
   if (!purchase || purchase.status !== "pending" || !purchase.address_in) return "skipped";
+
+  // BTCPay coins settle through their own invoice, whose id is the stored
+  // gateway_ref. Poll it when the webhook never arrived.
+  if (BTCPAY_COINS.includes(purchase.coin)) {
+    const cfg = btcpayConfig();
+    if (!cfg || !purchase.gateway_ref) return "skipped";
+    const now = Date.now();
+    if (now - purchase.created_at < RECONCILE_AFTER_MS) return "skipped";
+    const last = lastAttemptAt.get(purchaseId) ?? 0;
+    if (now - last < MIN_ATTEMPT_INTERVAL_MS) return "skipped";
+    lastAttemptAt.set(purchaseId, now);
+
+    const inv = await invoiceStatus(cfg, purchase.gateway_ref);
+    if (!inv) return "pending";
+    if (inv.status === "Settled") {
+      const settled = Math.round(Number(inv.amount) * 100);
+      await confirmPurchase(purchaseId, `btcpay:${purchase.gateway_ref}`,
+        Number.isFinite(settled) ? settled : undefined);
+      return (await getPurchase(purchaseId))?.status === "underpaid" ? "underpaid" : "confirmed";
+    }
+    if (inv.status === "Expired" || inv.status === "Invalid") {
+      await expirePurchase(purchaseId);
+      return "expired";
+    }
+    return "pending";
+  }
 
   const now = Date.now();
   const age = now - purchase.created_at;

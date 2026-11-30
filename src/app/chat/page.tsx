@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import ChatClient from "./chat-client";
-import { acceptedCoins } from "@/lib/gateway";
+import { purchasableCoins } from "@/lib/gateway";
 import { warmModelOnChatLanding } from "@/lib/inference";
 import { TIERS, priceUsdCents } from "@/lib/pricing";
 
@@ -18,7 +18,7 @@ export default async function Chat() {
     <ChatClient
       userEmail={session.user.email ?? ""}
       tiers={TIERS.map((t) => ({ hours: t.hours, discount: t.discount, cents: priceUsdCents(t.hours) }))}
-      coins={acceptedCoins()}
+      coins={purchasableCoins()}
     />
   );
 }

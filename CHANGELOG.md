@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Vast.ai rentals and the entire dedicated-GPU product**: the portal's model/cluster selector and live-offer table, the chat's "My GPU" modal, `GET /api/gpu/options`, `/api/gpu/clusters`, `/api/gpu/start|status|stop`, the vast.ai notification webhook, `/api/admin/vast/deposits`, the admin model registry and analyzer (`/admin`, `/api/admin/*`), per-GPU packs (`purchases.cluster_id` → `gpu_balances`), the rental lifecycle and its `UserPodController`/`PodController` Durable Objects, auto-rent on purchase confirmation, the pod-image and SSH-guard scripts, and the backend webhook pill. Time credits are the only purchasable product now, and every code path that offered a GPU choice is gone rather than hidden.
 - **Provider switching and every non-Modal backend**: `MODEL_PROVIDER`, the vast.ai REST client, the pod lifecycle (start/stop/idle-stop), and the RunPod client and its `MODEL_PROVIDER=runpod` branch. Modal is the only remaining backend. A deployment that still sets `MODEL_PROVIDER`, `VAST_*`, or `RUNPOD_*` secrets can delete them; nothing reads them.
 
+### Added
+
+- **XMR payments through BTCPay Server**: the pay-server stack (`pay.proxyagent.rent`, BTCPay + the Monero plugin, `CHAINS=xmr`) is a second payment rail. `POST /api/purchases` with `coin=xmr` creates an invoice, reads the invoice's XMR payment method, and returns the address and exact amount to the existing payment panel. `POST /api/webhooks/btcpay` verifies the HMAC `BTCPay-Sig` and credits once through the idempotent confirm; a lost webhook is reconciled by polling the invoice status. XMR joins the coin picker only when `BTCPAY_API_KEY` is set, so no deployment offers a dead rail. Every other coin still settles through CryptAPI.
+
 ### Changed
 
 - **Pricing: $6.13/h** (Modal H200 $4.54/h + **35%** margin, down from 40%). Blocks: 1h $6.13 · 3h $18.39 · 6h $36.78 · 12h $73.56 · 24h $139.76 · 72h $397.22 · 120h $625.26.

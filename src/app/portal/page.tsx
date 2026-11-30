@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { getUserById } from "@/lib/users";
 import { balanceSeconds } from "@/lib/credits";
-import { acceptedCoins } from "@/lib/gateway";
+import { purchasableCoins } from "@/lib/gateway";
 import { TIERS, priceUsdCents } from "@/lib/pricing";
 import { listPurchases } from "@/lib/purchases";
 import PortalClient from "./portal-client";
@@ -20,7 +20,7 @@ export default async function Portal() {
       email={user.email}
       balanceSeconds={await balanceSeconds(user.id)}
       tiers={TIERS.map((t) => ({ hours: t.hours, discount: t.discount, cents: priceUsdCents(t.hours) }))}
-      coins={acceptedCoins()}
+      coins={purchasableCoins()}
       purchases={purchases.map((p) => ({
         id: p.id,
         coin: p.coin,

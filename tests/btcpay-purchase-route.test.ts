@@ -87,7 +87,7 @@ describe("POST /api/purchases with XMR", () => {
 
     expect(res.status).toBe(200);
     expect(body.addressIn).toBe("4AdUndXmrAddress");
-    expect(body.amountUsdCents).toBe(7356);
+    expect(body.amountUsdCents).toBe(6253);
     expect(body.coinAmount).toBeCloseTo(8, 12); // 8 XMR, in piconero from BTCPay
 
     // The invoice id is stored so a lost webhook can be reconciled.

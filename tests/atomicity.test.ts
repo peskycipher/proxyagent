@@ -101,11 +101,11 @@ describe("db atomicity under fault injection", () => {
     const uid = await m.createUser("d3@example.com", "password123");
     const p = await m.createPurchase(uid, 12, "btc");
     inj.failOn = "INSERT INTO credit_txns";
-    await expect(m.confirmPurchase(p.id, "uuid-1", 7356)).rejects.toThrow(/injected/i);
+    await expect(m.confirmPurchase(p.id, "uuid-1", 6253)).rejects.toThrow(/injected/i);
     inj.failOn = null;
     expect((await m.getPurchase(p.id))!.status).toBe("pending"); // pre-fix bug: "confirmed"
     expect(await m.balanceSeconds(uid)).toBe(0);
-    const retry = await m.confirmPurchase(p.id, "uuid-2", 7356);
+    const retry = await m.confirmPurchase(p.id, "uuid-2", 6253);
     expect(retry!.credited).toBe(true);
     expect(await m.balanceSeconds(uid)).toBe(43200);
     expect((await m.txnsFor(uid)).length).toBe(1); // credited exactly once

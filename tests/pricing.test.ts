@@ -11,15 +11,15 @@ import {
 } from "@/lib/pricing";
 
 describe("pricing", () => {
-  it("prices the four tiers exactly, in cents", () => {
-    // 6.13/h. 12h @ 100% => $73.56
-    expect(priceUsdCents(12)).toBe(7356);
-    // 24h @ 95% => $139.76 (half-up)
-    expect(priceUsdCents(24)).toBe(13976);
-    // 72h @ 90% => $397.22 (half-up)
-    expect(priceUsdCents(72)).toBe(39722);
-    // 120h @ 85% => $625.26
-    expect(priceUsdCents(120)).toBe(62526);
+  it("prices each block at 6.13/h less its tier discount", () => {
+    // 0% on 1h, then 5 points more per block: 5, 10, 15, 20, 25, 30.
+    expect(priceUsdCents(1)).toBe(613);
+    expect(priceUsdCents(3)).toBe(1747); // 18.39 less 5%
+    expect(priceUsdCents(6)).toBe(3310); // 36.78 less 10%
+    expect(priceUsdCents(12)).toBe(6253); // 73.56 less 15%
+    expect(priceUsdCents(24)).toBe(11770); // 147.12 less 20% (half-up)
+    expect(priceUsdCents(72)).toBe(33102); // 441.36 less 25%
+    expect(priceUsdCents(120)).toBe(51492); // 735.60 less 30%
   });
 
   it("derives the rate from the Modal GPU cost plus the 35% margin", () => {
@@ -40,7 +40,7 @@ describe("pricing", () => {
 
   it("exposes the documented tiers", () => {
     expect(TIERS.map((t) => t.hours)).toEqual([1, 3, 6, 12, 24, 72, 120]);
-    expect(TIERS.map((t) => t.discount)).toEqual([0, 0, 0, 0, 0.05, 0.1, 0.15]);
+    expect(TIERS.map((t) => t.discount)).toEqual([0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3]);
     for (const t of TIERS) expect(tierFor(t.hours)).toBe(t);
   });
 

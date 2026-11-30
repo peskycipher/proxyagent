@@ -27,17 +27,21 @@ export const PRICE_PER_HOUR_USD =
 
 export interface Tier {
   hours: number;
-  discount: number; // fraction, 0..0.15
+  discount: number; // fraction, 0..0.30: 5 points per tier from 1h
 }
 
+/**
+ * Block sizes and their discounts. The ladder is uniform: 0% on the 1h block,
+ * then 5 percentage points more on every following block up to 30%.
+ */
 export const TIERS: readonly Tier[] = [
   { hours: 1, discount: 0 },
-  { hours: 3, discount: 0 },
-  { hours: 6, discount: 0 },
-  { hours: 12, discount: 0 },
-  { hours: 24, discount: 0.05 },
-  { hours: 72, discount: 0.1 },
-  { hours: 120, discount: 0.15 },
+  { hours: 3, discount: 0.05 },
+  { hours: 6, discount: 0.1 },
+  { hours: 12, discount: 0.15 },
+  { hours: 24, discount: 0.2 },
+  { hours: 72, discount: 0.25 },
+  { hours: 120, discount: 0.3 },
 ];
 
 function tierFor(hours: number): Tier {

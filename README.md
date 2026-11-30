@@ -6,7 +6,7 @@ Metered, uncensored LLM chat service. Next.js App Router + SQLite + CryptAPI cry
 
 - **Auth**: email+password (scrypt), Auth.js (next-auth v5) JWT sessions. `/chat` and `/portal` require login.
 - **Billing**: prepaid time-credit balance in seconds. Every chat request debits actual wall-clock model time (min 1s), atomically, with an append-only audit ledger. Per-user lock — no parallel streams on one account.
-- **Pricing**: $6.13/h (Modal H200 $4.54/h + 35% margin; see `src/lib/pricing.ts`). Blocks: 1h $6.13 · 3h $18.39 · 6h $36.78 · 12h $73.56 · 24h $139.76 (−5%) · 72h $397.22 (−10%) · 120h $625.26 (−15%). Time is the only thing sold.
+- **Pricing**: $6.13/h (Modal H200 $4.54/h + 35% margin; see `src/lib/pricing.ts`). Blocks: 1h $6.13 · 3h $17.47 (−5%) · 6h $33.10 (−10%) · 12h $62.53 (−15%) · 24h $117.70 (−20%) · 72h $331.02 (−25%) · 120h $514.92 (−30%). Time is the only thing sold.
 - **Payments**: two rails, one purchase flow.
   - CryptAPI pays every coin with a `CRYPTAPI_WALLETS_<TICKER>` wallet. `POST /api/purchases` creates a pending purchase and address; the signed webhook at `/api/webhooks/gateway/<GATEWAY_WEBHOOK_SECRET>` confirms and credits.
   - BTCPay Server pays XMR through its Monero plugin. The purchase creates an invoice, and the store's webhook at `/api/webhooks/btcpay` (HMAC `BTCPay-Sig`) credits it. XMR appears in the coin picker only when `BTCPAY_API_KEY` is set.

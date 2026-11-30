@@ -36,7 +36,7 @@ No fractional or floating-point credit math anywhere in the codebase.
 
 # Pricing follows the fixed tariff
 Metered rate is $6.13/h (`GROSS_MARGIN` 35% over the Modal H200 cost of $4.54/h). Time tiers:
-1h $6.13 · 3h $18.39 · 6h $36.78 · 12h $73.56 · 24h $139.76 · 72h $397.22 · 120h $625.26. Do not
+1h $6.13 · 3h $17.47 (−5%) · 6h $33.10 (−10%) · 12h $62.53 (−15%) · 24h $117.70 (−20%) · 72h $331.02 (−25%) · 120h $514.92 (−30%) Do not
 hardcode different prices elsewhere; import them from `src/lib/pricing.ts`.
 
 # Payments go through CryptAPI hosted gateway

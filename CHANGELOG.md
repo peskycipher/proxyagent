@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Pricing: $6.13/h** (Modal H200 $4.54/h + **35%** margin, down from 40%). Blocks: 1h $6.13 · 3h $18.39 · 6h $36.78 · 12h $73.56 · 24h $139.76 · 72h $397.22 · 120h $625.26.
+- **Pricing: $6.13/h** (Modal H200 $4.54/h + **35%** margin, down from 40%). Tier discounts now step 5 points per block: 0% on 1h through 30% on 120h. Blocks: 1h $6.13 · 3h $17.47 (−5%) · 6h $33.10 (−10%) · 12h $62.53 (−15%) · 24h $117.70 (−20%) · 72h $331.02 (−25%) · 120h $514.92 (−30%).
 - **Modal is the only inference backend**: `src/lib/inference.ts` polls `LLAMA_SERVER_URL/health` and calls `/v1/chat/completions`. The endpoint, `LLAMA_MODEL_ID=qwen38`, and the app key in `LLAMA_API_KEY` are the whole configuration. There is no pod to start or stop, and the former vast tunnel (`llama.proxyagent.rent`) is retired.
 - **Ledger and schema are single-balance**: `credit_txns` moves `users.balance_seconds` for everything; the `gpu_balances`, `user_pods`, `gpu_start_leases`, `offered_models`, and `app_seeds` tables, plus the `cluster_id`/`model_id`/`autorent` purchase columns and `users.account_type`, are no longer declared or created.
 - **Previous model backend: `https://llama.proxyagent.rent`** (Cloudflare Tunnel in front of a vast.ai instance serving Qwen3.8 27B on 2x5090). That deployment is retired and its code is gone.

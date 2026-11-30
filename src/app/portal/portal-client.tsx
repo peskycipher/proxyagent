@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { signOut } from "next-auth/react";
 import PurchaseCard from "@/components/payment/purchase-card";
 import { coinLabel, fmt, type Tier } from "@/lib/payment-display";
-import { CLUSTERS } from "@/lib/gpu/catalog";
+import { CLUSTERS, type ClusterView } from "@/lib/gpu/catalog";
 
 interface PastPurchase {
   id: string;
@@ -24,20 +24,8 @@ function clusterLabel(id: string): string {
 }
 
 /** A GPU cluster able to run a model, with pack prices at the live offer rate + margin. */
-export interface PortalCluster {
-  id: string;
-  gpuName: string;
-  numGpus: number;
-  gpuRamGb: number;
-  vcpu: number;
-  hostRamGb: number;
-  estTokS: number;
-  note: string;
-  /** Null = no qualifying live price ("Price unavailable" — not an estimate). */
-  rateHrUsd: number | null;
-  /** Null alongside rateHrUsd: the per-GPU time blocks are unpriced. */
-  tiers: Tier[] | null;
-}
+/** The wire row is the projection itself; there is no second shape to drift. */
+export type PortalCluster = ClusterView;
 
 /** A model from the vast.sh script. Its clusters load from /api/gpu/clusters. */
 export interface PortalModel {
@@ -90,7 +78,7 @@ export default function PortalClient({
   // Distinct third state (not loading, not clustersError): the cluster list
   // loaded fine but no qualifying live price exists for the picked cluster —
   // the tier buttons, coin picker and Buy are withheld, not placeholders.
-  const quoteUnavailable = !!model && !!cluster && cluster.tiers === null;
+  const quoteUnavailable = !!model && !!cluster && cluster.packs === null;
   /**
    * The card prices the SHARED product unless the user has deliberately opened
    * the dedicated-GPU section and picked a priced cluster. The portal used to
@@ -98,7 +86,7 @@ export default function PortalClient({
    * default purchase path (shared time credits) unusable from the portal.
    */
   const dedicatedMode = !!model;
-  const activeTiers = dedicatedMode ? (cluster?.tiers ?? []) : tiers;
+  const activeTiers = dedicatedMode ? (cluster?.packs ?? []) : tiers;
 
   return (
     <main style={{ maxWidth: 860, margin: "0 auto", padding: "40px 20px" }}>
@@ -213,14 +201,14 @@ export default function PortalClient({
                       <td style={{ padding: "6px 8px" }}>
                         {c.gpuName} × {c.numGpus}
                       </td>
-                      <td>{c.gpuRamGb * c.numGpus} GB</td>
+                      <td>{c.vramGb} GB</td>
                       <td className="muted">{c.vcpu}c / {c.hostRamGb} GB</td>
                       <td>~{c.estTokS}</td>
                       <td>
-                        {c.rateHrUsd === null ? (
+                        {c.rateCents === null ? (
                           <span className="error">Price unavailable</span>
                         ) : (
-                          `$${c.rateHrUsd.toFixed(2)}`
+                          `$${(c.rateCents / 100).toFixed(2)}`
                         )}
                       </td>
                       <td className="muted">{c.note}</td>
@@ -246,8 +234,8 @@ export default function PortalClient({
             <div className="muted" style={{ marginTop: 6 }}>
               {quoteUnavailable
                 ? "Live GPU rate unavailable, so dedicated rentals can't be priced right now. Shared time credits above are unaffected and can still be bought."
-                : cluster && cluster.rateHrUsd !== null
-                  ? `Renting ${cluster.gpuName} × ${cluster.numGpus} at $${cluster.rateHrUsd.toFixed(2)}/h (live Vast rate + 20%). Buying hours banks them on that cluster; start the instance in Chat → My GPU, and it bills while it exists.`
+                : cluster && cluster.rateCents !== null
+                  ? `Renting ${cluster.gpuName} × ${cluster.numGpus} at $${(cluster.rateCents / 100).toFixed(2)}/h (live Vast rate + 20%). Buying hours banks them on that cluster; start the instance in Chat → My GPU, and it bills while it exists.`
                   : "Select a cluster above to price the rental hours."}
             </div>
           </div>

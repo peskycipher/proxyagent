@@ -194,11 +194,6 @@ export function quoteFromRate(
   };
 }
 
-/** Seconds of dedicated instance time in a pack. */
-export function packSeconds(hours: number): number {
-  return secondsForBlock(hours);
-}
-
 export interface VastOffer {
   id: number;
   rentable?: boolean;
@@ -207,6 +202,59 @@ export interface VastOffer {
   dphTotal?: number | null;
   /** Legacy field vast no longer returns; kept for response-shape tolerance only. */
   priceDolhr?: number | null;
+}
+
+/** The row a screen renders for one cluster: identity, hardware, price. */
+export interface ClusterView {
+  id: string;
+  gpuName: string;
+  numGpus: number;
+  /**
+   * Total GB across every GPU in the cluster. Named for the unit so a render
+   * cannot multiply by the GPU count a second time.
+   */
+  vramGb: number;
+  vcpu: number;
+  hostRamGb: number;
+  estTokS: number;
+  note: string;
+  /** Whole USD cents per hour, or null when the live market holds no price. */
+  rateCents: number | null;
+  /** Pack prices at that rate, in whole cents, or null alongside a null rate. */
+  packs: PackQuote[] | null;
+  /**
+   * Can this cluster be rented right now? Independent of price: a rentable but
+   * unpriced offer can still be started from a paid balance.
+   */
+  rentable: boolean;
+}
+
+/**
+ * Project a catalog cluster and its quote into the one row both surfaces
+ * render: the portal's cluster table and the My-GPU modal.
+ *
+ * Two routes used to hand-project these numbers under different field names,
+ * and disagreed about whether the memory field was a per-GPU figure or a
+ * total. Each screen multiplied again, so the modal showed `numGpus` times the
+ * true memory. One projection, with the unit in the name.
+ *
+ * Pure and DB-free so a client module can import it without pulling the
+ * database into the browser bundle.
+ */
+export function clusterView(cluster: GpuCluster, quote: ClusterQuote): ClusterView {
+  return {
+    id: cluster.id,
+    gpuName: cluster.gpuName,
+    numGpus: cluster.numGpus,
+    vramGb: cluster.gpuRamGb * cluster.numGpus,
+    vcpu: cluster.vcpu,
+    hostRamGb: cluster.hostRamGb,
+    estTokS: cluster.estTokS,
+    note: cluster.note,
+    rateCents: quote.rateCents,
+    packs: quote.packs,
+    rentable: quote.rentable,
+  };
 }
 
 /**

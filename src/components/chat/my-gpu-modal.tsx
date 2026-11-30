@@ -14,30 +14,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import PurchaseCard from "@/components/payment/purchase-card";
 import { fmt } from "@/lib/payment-display";
+import type { ClusterView } from "@/lib/gpu/catalog";
 
-interface Pack {
-  hours: number;
-  discount: number;
-  usdCents: number;
-}
-interface Cluster {
-  id: string;
-  gpuName: string;
-  numGpus: number;
-  gpuRamGb: number;
-  /** Null = no qualifying live price ("Price unavailable" — not an estimate). */
-  costHrUsd: number | null;
-  estTokS: number;
-  note: string;
-  /** Null alongside costHrUsd: new packs cannot be priced for this cluster. */
-  packs: Pack[] | null;
-  /**
-   * True when a rentable offer exists even though the quote is unavailable
-   * (an already-paid start needs no sale quote); false = search failed or
-   * nothing rentable is listed, so no start is possible right now.
-   */
-  rentable: boolean;
-}
+/** The wire row is the projection itself; there is no second shape to drift. */
+type Cluster = ClusterView;
 interface ModelOpt {
   id: string;
   name: string;
@@ -59,9 +39,9 @@ interface Options {
   coins: string[];
 }
 
-/** `costHrUsd` arrives in DOLLARS (/api/gpu/options divides rateCents by 100),
- *  unlike pack cents — format it directly, never through usd(). */
-const usdHr = (dollars: number) => `$${dollars.toFixed(2)}`;
+/** Whole cents to a dollars label. The projection carries cents, so every
+ *  price goes through this one conversion. */
+const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 /** Warn once the pack has under this much paid time left (five minutes); the
  *  modal polls every 10 s, so the notice appears well before the teardown. */
@@ -217,14 +197,14 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                   >
                     <span style={{ flex: 2 }}>
                       {c.gpuName} × {c.numGpus}
-                      <span className="muted"> · {c.gpuRamGb * c.numGpus} GB VRAM</span>
+                      <span className="muted"> · {c.vramGb} GB VRAM</span>
                     </span>
                     <span style={{ flex: 1 }}>~{c.estTokS} tok/s</span>
                     <span style={{ fontWeight: 600 }}>
-                      {c.costHrUsd === null ? (
+                      {c.rateCents === null ? (
                         <span className="error">Price unavailable</span>
                       ) : (
-                        `${usdHr(c.costHrUsd)}/h`
+                        `${usd(c.rateCents)}/h`
                       )}
                     </span>
                     <span className="muted" style={{ flex: 1 }}>{c.note}</span>
@@ -243,11 +223,11 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       {quoteUnavailable ? (
                         <span className="error">Price unavailable</span>
                       ) : (
-                        `${usdHr(cluster.costHrUsd as number)}/h`
+                        `${usd(cluster.rateCents!)}/h`
                       )}{" "}
                       · paid time left: {fmt(balance)}
-                      {balance > 0 && cluster.costHrUsd
-                        ? ` (${usdHr(cluster.costHrUsd)}/h · runs out after ${Math.floor(balance / 3600)}h, then tears down)`
+                      {balance > 0 && cluster.rateCents !== null
+                        ? ` (${usd(cluster.rateCents)}/h · runs out after ${Math.floor(balance / 3600)}h, then tears down)`
                         : ""}
                     </span>
                   </div>
@@ -267,7 +247,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       </div>
                     ) : (
                       <PurchaseCard
-                        tiers={cluster.packs!.map((p) => ({ hours: p.hours, discount: p.discount, cents: p.usdCents }))}
+                        tiers={cluster.packs!}
                         coins={opts.coins}
                         clusterId={cluster.id}
                         modelId={modelId || undefined}
@@ -328,7 +308,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                             : quoteUnavailable
                               ? /* the rate can't be stated — the label drops it */
                                 "Start instance"
-                              : `Start instance — ${usdHr(cluster!.costHrUsd as number)}/h of paid time`}
+                              : `Start instance — ${cluster!.rateCents !== null ? usd(cluster!.rateCents) : ""}/h of paid time`}
                       </button>
                       <span className="muted">
                         {quoteUnavailable

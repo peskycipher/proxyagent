@@ -4,15 +4,17 @@ import { acceptedCoins } from "@/lib/gateway";
 import { gpuBalances } from "@/lib/gpu/store";
 import { statusWithBalance } from "@/lib/gpu/lifecycle";
 import { gpuRentalsEnabled, quoteCluster } from "@/lib/gpu/provision";
+import { clusterView } from "@/lib/gpu/catalog";
 import { listOfferedModels, clustersForModel } from "@/lib/offered-models";
 
 /**
  * GET /api/gpu/options — everything the My-GPU modal renders in one call.
  * Same model list as the portal (offered models) and the same clusters per
  * model (clustersForModel) from the same quote (quoteCluster) — the modal
- * cannot quote different prices from the portal. A null
- * costHrUsd means no qualifying live price: the modal shows "Price
- * unavailable" and new packs cannot be bought. When no price exists,
+ * cannot quote different prices from the portal, and both use the same
+ * `clusterView` row. A null `rateCents` means no qualifying live price: the
+ * modal shows "Price unavailable" and new packs cannot be bought. When no
+ * price exists,
  * `rentable` distinguishes what a paid balance CAN still do: true = a
  * rentable offer exists (unpriced offers are still rentable — a paid start
  * needs no sale quote), false = the search failed or nothing rentable is
@@ -24,39 +26,15 @@ export async function GET() {
 
   const offered = await listOfferedModels();
   const models = await Promise.all(
-    offered.map(async (m) => {
-      const clusters = await Promise.all(
-        clustersForModel(m).map(async (c) => {
-          const quote = await quoteCluster(c.id);
-          return {
-            id: c.id,
-            gpuName: c.gpuName,
-            numGpus: c.numGpus,
-            gpuRamGb: c.gpuRamGb * c.numGpus, // total, as the portal shows
-            /** Null = no qualifying live price ("Price unavailable"). */
-            costHrUsd: quote.rateCents === null ? null : quote.rateCents / 100,
-            estTokS: c.estTokS,
-            note: c.note,
-            /** Null alongside costHrUsd: new packs cannot be priced. */
-            packs:
-              quote.packs === null
-                ? null
-                : quote.packs.map((pack) => ({
-                    hours: pack.hours,
-                    discount: pack.discount,
-                    usdCents: pack.cents,
-                  })),
-            /**
-             * True when a rentable offer exists (a paid balance can start its
-             * instance even at costHrUsd null); false when nothing rentable
-             * is listed or the search failed.
-             */
-            rentable: quote.rentable,
-          };
-        }),
-      );
-      return { id: m.id, name: m.name, clusters };
-    }),
+    offered.map(async (m) => ({
+      id: m.id,
+      name: m.name,
+      // Same projection the portal renders, so a number cannot differ between
+      // the two screens or carry a different unit.
+      clusters: await Promise.all(
+        clustersForModel(m).map(async (c) => clusterView(c, await quoteCluster(c.id))),
+      ),
+    })),
   );
 
   const [balances, pod] = await Promise.all([

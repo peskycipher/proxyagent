@@ -1,5 +1,4 @@
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { touchModelActivity } from "@/lib/inference";
 import {
   openAiSseDelta,
   openBilledRequest,
@@ -7,21 +6,21 @@ import {
 } from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
 import { track } from "@/lib/telemetry";
-import { llamaBase } from "@/lib/vast";
+import { llamaBase } from "@/lib/inference";
 
 /**
  * OpenAI-compatible proxy in front of llama-server for the mirrored llama.cpp
- * WebUI (public/llama-ui, an exact SvelteKit static build fetched from the
- * pod's tunnel). The WebUI resolves API endpoints RELATIVE to its page path
- * (bundle: COMPLETIONS:"./v1/chat/completions"), so every pod API call lands
- * here under /llama-ui/<path>.
+ * WebUI (public/llama-ui, an exact SvelteKit static build). The WebUI resolves
+ * API endpoints RELATIVE to its page path (bundle:
+ * COMPLETIONS:"./v1/chat/completions"), so every model API call lands here
+ * under /llama-ui/<path>.
  *
- * The pod's real API key (LLAMA_API_KEY / --api-key on llama-server) is
- * injected SERVER-SIDE: the browser never holds it, so /llama-ui can never be
- * reused as free model access — every request is gated exactly like /api/chat.
+ * The real API key (LLAMA_API_KEY / --api-key on llama-server) is injected
+ * SERVER-SIDE: the browser never holds it, so /llama-ui can never be reused as
+ * free model access — every request is gated exactly like /api/chat.
  */
 
-/** The pod's llama-server --api-key, injected server-side (never sent to browsers). */
+/** The llama-server --api-key, injected server-side (never sent to browsers). */
 function upstreamKey(): string {
   return process.env.LLAMA_API_KEY ?? "";
 }
@@ -114,7 +113,7 @@ export async function GET(
   if (!user) return unauthorized();
   const llamaPath = (await ctx.params).llamaPath.join("/");
   // WebUI fetches props via GET. Inject auth instead of trusting the client.
-  // llama-server's built-in tools are AS ROOT on the pod — they are never
+  // llama-server's built-in tools run as root on the host — they are never
   // exposed to tenants; short-circuit the WebUI's tools fetch with an empty
   // list so its console error goes away without enabling the feature.
   if (llamaPath === "tools") {
@@ -179,7 +178,7 @@ async function proxyBillingCompletion(
     },
   });
   if (request_ instanceof Response) return request_;
-  const { gpu, chatId, stream: bs, cleanup } = request_;
+  const { chatId, stream: bs, cleanup } = request_;
 
   const startedAt = Date.now();
   let assistantContent = "";
@@ -201,13 +200,8 @@ async function proxyBillingCompletion(
     });
   };
 
-  const base = gpu ? gpu.base : await llamaBase();
-  const headers = gpu
-    ? { "content-type": "application/json", authorization: `Bearer ${gpu.apiKey}` }
-    : await upstreamAuth({ "content-type": "application/json" });
-  if (gpu) {
-    rawBody.model = gpu.model; // must match the instance's served alias
-  }
+  const base = llamaBase();
+  const headers = await upstreamAuth({ "content-type": "application/json" });
   const upstream = await fetch(`${base}/${llamaPath}`, {
     method: "POST",
     headers,
@@ -227,13 +221,9 @@ async function proxyBillingCompletion(
     });
   }
 
-  // The pod lifecycle lease was registered when the request opened, so it
-  // covers the whole request here exactly as it does for /api/chat.
-
   const decoder = new TextDecoder();
   const passthroughStream = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      touchModelActivity();
       bs.startMetering(); // no-op after the first chunk; freezes the page-open meter
       // Collect assistant text for the audit row while passing bytes through.
       const text = decoder.decode(chunk, { stream: true });

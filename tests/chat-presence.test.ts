@@ -143,7 +143,7 @@ describe("chat-presence API route", () => {
       "utf8",
     );
     expect(src).toMatch(/export async function POST/);
-    expect(src).toMatch(/openTick\(userId, Date\.now\(\)\)/);
+    expect(src).toMatch(/openTick\(user\.id, Date\.now\(\)\)/);
     expect(src).toMatch(/status: 402/);
   });
 });

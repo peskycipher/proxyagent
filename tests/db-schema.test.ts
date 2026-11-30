@@ -38,11 +38,9 @@ describe("SCHEMA statement splitting", () => {
     // Each of these shipped as an ALTER on an older table; a fresh database
     // must get them from the declaration itself.
     for (const [table, column] of [
-      ["purchases", "cluster_id"],
       ["purchases", "nonce"],
-      ["users", "account_type"],
-      ["offered_models", "config"],
       ["chat_locks", "token"],
+      ["users", "open_billed_at"],
     ] as const) {
       const create = sql.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([\\s\\S]*?)\\n\\);`));
       expect(create, `${table} not declared`).not.toBeNull();

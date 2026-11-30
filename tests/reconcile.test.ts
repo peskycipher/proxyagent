@@ -2,26 +2,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import path from "node:path";
 import fs from "node:fs";
 
-// Spy on the auto-rent fire: reconcile must invoke it only when ITS
-// confirmPurchase call wins the status flip (credited === true).
-const { fireAutoRentMock } = vi.hoisted(() => ({ fireAutoRentMock: vi.fn() }));
-vi.mock("@/lib/gpu/autorent", () => ({ fireAutoRent: fireAutoRentMock }));
-
-// Fixed live GPU rate for cluster purchases seeded here ($1.60/h × 1.2 = 192
-// cents): the reconcile flow never depends on the vast market itself.
-vi.mock("@/lib/gpu/provision", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/gpu/provision")>();
-  return {
-    ...actual,
-    quoteCluster: async (clusterId: string) => ({
-      clusterId,
-      rateCents: 192,
-      packs: [{ hours: 12, discount: 0, cents: 2304 }],
-      rentable: true,
-    }),
-  };
-});
-
 const TMP = path.join(process.cwd(), "data", "test-reconcile.db");
 
 async function fresh() {
@@ -54,19 +34,9 @@ async function seedPurchase(hours = 12) {
   return { m, uid, p };
 }
 
-/** Cluster-pack purchase (model selection recorded) — the auto-rent path. */
-async function seedClusterPurchase(hours = 12) {
-  const m = await fresh();
-  const uid = await m.users.createUser("r@example.com", "password123");
-  const p = await m.purchases.createPurchase(uid, hours, "btc", "nonce-abc", "rtx4090x4");
-  await m.purchases.attachCharge(p.id, "bc1qaddr");
-  return { m, uid, p };
-}
-
 describe("webhook-loss reconciliation via CryptAPI logs", () => {
   beforeEach(() => {
     vi.resetModules();
-    fireAutoRentMock.mockClear();
   });
 
   it("skips fresh, non-pending, and charge-less purchases", async () => {
@@ -203,86 +173,5 @@ describe("webhook-loss reconciliation via CryptAPI logs", () => {
     expect(await m.reconcile.reconcilePurchase(p.id)).toBe("pending"); // attempted
     expect(await m.reconcile.reconcilePurchase(p.id)).toBe("skipped"); // throttled
     expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("fires auto-rent when reconcile itself wins the confirmation", async () => {
-    const { m, uid, p } = await seedClusterPurchase();
-    await (await m.db.getDb()).run("UPDATE purchases SET created_at = ? WHERE id = ?", Date.now() - 120000, p.id);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            status: "success",
-            callbacks: [
-              {
-                txid_in: "tx1",
-                result: "sent",
-                value_coin: 0.1,
-                logs: [
-                  {
-                    request_url:
-                      "https://site.example/api/webhooks/gateway/s3cret?invoice=" +
-                      p.id +
-                      "&nonce=nonce-abc&uuid=uuid-logs&pending=0" +
-                      '&value_coin_convert={"USD": "7632.00"}',
-                  },
-                ],
-              },
-            ],
-          }),
-          { status: 200 },
-        ),
-      ),
-    );
-    expect(await m.reconcile.reconcilePurchase(p.id)).toBe("confirmed");
-    { const store = await import("@/lib/gpu/store"); expect(await store.gpuBalance(uid, p.cluster_id!)).toBe(43200); }
-    // no concurrent webhook winner here: reconcile's confirm credited, so it fires
-    expect(fireAutoRentMock).toHaveBeenCalledTimes(1);
-    expect(fireAutoRentMock).toHaveBeenCalledWith(uid, p.id);
-  });
-
-  it("a loser of a concurrent webhook confirm returns confirmed but does NOT auto-rent", async () => {
-    const { m, uid, p } = await seedClusterPurchase();
-    await (await m.db.getDb()).run("UPDATE purchases SET created_at = ? WHERE id = ?", Date.now() - 120000, p.id);
-
-    // The webhook confirm lands between reconcile's entry check (status still
-    // pending) and reconcile's own confirmPurchase call — the fetch stub is
-    // where the logs response is produced, so it is where the webhook wins.
-    const fetchMock = vi.fn().mockImplementation(async () => {
-      await m.purchases.confirmPurchase(p.id, "uuid-webhook", 190800);
-      return new Response(
-        JSON.stringify({
-          status: "success",
-          callbacks: [
-            {
-              txid_in: "tx1",
-              result: "sent",
-              value_coin: 0.1,
-              logs: [
-                {
-                  request_url:
-                    "https://site.example/api/webhooks/gateway/s3cret?invoice=" +
-                    p.id +
-                    "&nonce=nonce-abc&uuid=uuid-logs&pending=0" +
-                    '&value_coin_convert={"USD": "7632.00"}',
-                },
-              ],
-            },
-          ],
-        }),
-        { status: 200 },
-      );
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    expect(await m.reconcile.reconcilePurchase(p.id)).toBe("confirmed");
-    // the webhook won: credited exactly once, no second credit from the loser
-    { const store = await import("@/lib/gpu/store"); expect(await store.gpuBalance(uid, p.cluster_id!)).toBe(43200); }
-    const stored = await m.purchases.getPurchase(p.id);
-    expect(stored!.status).toBe("confirmed");
-    expect(stored!.gateway_ref).toBe("uuid-webhook");
-    // the loser's confirm saw credited:false — no auto-rent may fire
-    expect(fireAutoRentMock).not.toHaveBeenCalled();
   });
 });

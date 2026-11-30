@@ -10,7 +10,6 @@ data/
 *.db-shm
 next-env.d.ts
 tsconfig.tsbuildinfo
-runpod-api-inventory.md
 
 # Cloudflare/Vercel deploy state
 .vercel/

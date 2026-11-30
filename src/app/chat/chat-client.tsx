@@ -3,12 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import Composer from "@/components/chat/composer";
 import BuyCreditsModal from "@/components/chat/buy-credits-modal";
-import MyGpuModal from "@/components/chat/my-gpu-modal";
 import LowBalanceToast from "@/components/chat/low-balance-toast";
 import MessageList from "@/components/chat/message-list";
 import ProfilePanel from "@/components/chat/profile-panel";
 import ProfileSettingsModal from "@/components/chat/profile-settings-modal";
-import BackendPill from "@/components/chat/backend-pill";
 import { LOW_BALANCE_SECONDS } from "@/components/chat/types";
 import type { Tier } from "@/lib/payment-display";
 import { useChatSession } from "@/app/chat/use-chat-session";
@@ -44,8 +42,6 @@ export default function ChatClient({
   const [lowToastDismissed, setLowToastDismissed] = useState(false);
   /** Buy-credits modal (opens from the countdown section). */
   const [buyOpen, setBuyOpen] = useState(false);
-  /** My-GPU modal: rent/destroy a personal vast.ai instance. */
-  const [gpuOpen, setGpuOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -66,7 +62,7 @@ export default function ChatClient({
     onAvatarFile, removeAvatar, unlinkProvider,
   } = useAccountSettings({ setError, onBalance: setBalance });
 
-  const { backend } = usePresence({ onBalance: setBalance });
+  usePresence({ onBalance: setBalance });
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -140,27 +136,14 @@ export default function ChatClient({
             </svg>
           </button>
           <div className="chat-topbar-title">Chat</div>
-          <button
-            type="button"
-            className="btn"
-            style={{ marginLeft: "auto" }}
-            onClick={() => setGpuOpen(true)}
-            aria-haspopup="dialog"
-          >
-            My GPU
-          </button>
         </div>
         {/* Low-balance banner: top of the chat container, full width. */}
         {balance !== null && balance < LOW_BALANCE_SECONDS && !lowToastDismissed && (
           <LowBalanceToast balance={balance} onBuy={() => setBuyOpen(true)} onDismiss={() => setLowToastDismissed(true)} />
         )}
-        {backend && <BackendPill backend={backend} />}
         <MessageList messages={messages} status={status} error={error} streaming={streaming} bottomRef={bottomRef} />
         <Composer input={input} setInput={setInput} streaming={streaming} onSend={send} />
       </section>
-
-      {/* My-GPU modal: model + recommended cluster, per-GPU packs, rent/destroy. */}
-      {gpuOpen && <MyGpuModal onClose={() => setGpuOpen(false)} />}
 
       {/* Buy-credits modal: purchase without leaving the chat thread. */}
       {buyOpen && (

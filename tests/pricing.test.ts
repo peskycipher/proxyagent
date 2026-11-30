@@ -12,25 +12,25 @@ import {
 
 describe("pricing", () => {
   it("prices the four tiers exactly, in cents", () => {
-    // 6.36/h. 12h @ 100% => $76.32
-    expect(priceUsdCents(12)).toBe(7632);
-    // 24h @ 95% => $145.01 (half-up)
-    expect(priceUsdCents(24)).toBe(14501);
-    // 72h @ 90% => $412.13 (half-up)
-    expect(priceUsdCents(72)).toBe(41213);
-    // 120h @ 85% => $648.72
-    expect(priceUsdCents(120)).toBe(64872);
+    // 6.13/h. 12h @ 100% => $73.56
+    expect(priceUsdCents(12)).toBe(7356);
+    // 24h @ 95% => $139.76 (half-up)
+    expect(priceUsdCents(24)).toBe(13976);
+    // 72h @ 90% => $397.22 (half-up)
+    expect(priceUsdCents(72)).toBe(39722);
+    // 120h @ 85% => $625.26
+    expect(priceUsdCents(120)).toBe(62526);
   });
 
-  it("derives the rate from the Modal GPU cost plus the 40% margin", () => {
+  it("derives the rate from the Modal GPU cost plus the 35% margin", () => {
     // Modal H200 list price and the margin are the inputs; the sold rate is
     // the only thing that may change when either moves.
     expect(PRICE_PER_HOUR_USD).toBe(
       Math.ceil(MODAL_GPU_COST_USD_PER_HOUR * (1 + GROSS_MARGIN) * 100) / 100,
     );
-    expect(PRICE_PER_HOUR_USD).toBe(6.36);
+    expect(PRICE_PER_HOUR_USD).toBe(6.13);
     expect(MODAL_GPU_COST_USD_PER_HOUR).toBe(4.54);
-    expect(GROSS_MARGIN).toBe(0.4);
+    expect(GROSS_MARGIN).toBe(0.35);
   });
 
   it("converts blocks to seconds", () => {
@@ -45,7 +45,7 @@ describe("pricing", () => {
   });
 
   it("formats the headline rate for the pricing chart", () => {
-    expect(pricePerHourLabel()).toBe("$6.36/h");
+    expect(pricePerHourLabel()).toBe("$6.13/h");
   });
 
   it("rejects unknown block sizes", () => {

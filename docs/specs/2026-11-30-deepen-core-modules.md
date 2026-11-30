@@ -76,10 +76,8 @@ A good test here exercises observable behaviour through a module's interface: a 
 - **Chat lock**: acquire/contend/takeover/renew-after-takeover/release-by-stale-holder. Prior art: `tests/chat-lock.test.ts`.
 - **Schema**: declared tables equal actual tables on both drivers; ordered migrations; a migration that depends on a prior one. Prior art: `tests/db-schema.test.ts`.
 - **Ledger**: debit guard, credit once, purchase confirmation writes both balance and ledger. Prior art: `tests/atomicity.test.ts`, `tests/credits.test.ts`.
-- **Quote**: selected offer pricing, margin, unavailable market, rentable-but-unpriced. Prior art: `tests/provision-pricing.test.ts`, `tests/gpu-catalog.test.ts`.
-- **Rental status**: balance is always read; start and poll return the same shape. Prior art: `tests/gpu-start-lease.test.ts`.
 - **Billed request**: one lock per account across both routes; stop-loss cap. Prior art: `tests/billed-stream.test.ts`.
-- **Admin seed**: seeded once, demotion survives a second pass. Prior art: `tests/oauth-users.test.ts`.
+- **Purchase confirmation**: crediting once across repeated webhook deliveries. Prior art: `tests/purchases.test.ts`, `tests/atomicity.test.ts`.
 
 ## Out of Scope
 
@@ -87,7 +85,6 @@ A good test here exercises observable behaviour through a module's interface: a 
 - New user-facing features, UI redesigns, or copy changes beyond defect fixes.
 - Migrating to Drizzle, Prisma, or any query builder.
 - Durable Object storage API changes.
-- Retiring the legacy RunPod rollback path.
 
 ## Further Notes
 

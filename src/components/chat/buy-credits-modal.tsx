@@ -41,14 +41,9 @@ export default function BuyCreditsModal({
             ✕
           </button>
         </div>
-        {/* The three allocation rules, at the point money is spent. A dedicated
-            rental takes chat over while it runs and its pack pays for it; that
-            is enforced by dedicatedTarget and surprises people otherwise. */}
         <p className="muted" style={{ marginTop: 0 }}>
-          Time credits buy model seconds on the shared model — no GPU choice is
-          involved. A dedicated GPU is a separate rental that bills by the hour
-          while it exists; while one is running it serves your chats and its own
-          pack pays, leaving these credits untouched.
+          Time credits buy seconds of model time. Chat always runs on the shared
+          model, and there is nothing else to choose.
         </p>
         <PurchaseCard tiers={tiers} coins={coins} onBalanceUpdate={onBalanceUpdate} />
       </div>

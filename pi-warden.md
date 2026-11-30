@@ -35,9 +35,9 @@ All time-credit amounts in billing, ledger entries, and API responses are intege
 No fractional or floating-point credit math anywhere in the codebase.
 
 # Pricing follows the fixed tariff
-Metered rate is $1.06/h (2 × Runpod $0.53/h). Time tiers: 1h $1.06 · 3h $3.02 (−5%) ·
-6h $5.72 (−10%) · 12h $10.81 (−15%). Do not hardcode different prices elsewhere; import them
-from the pricing module.
+Metered rate is $6.13/h (`GROSS_MARGIN` 35% over the Modal H200 cost of $4.54/h). Time tiers:
+1h $6.13 · 3h $18.39 · 6h $36.78 · 12h $73.56 · 24h $139.76 · 72h $397.22 · 120h $625.26. Do not
+hardcode different prices elsewhere; import them from `src/lib/pricing.ts`.
 
 # Payments go through CryptAPI hosted gateway
 `POST /api/purchases` creates a pending purchase and payment address; the signed webhook at
@@ -49,19 +49,19 @@ The gateway webhook at `/api/webhooks/gateway/[secret]` must verify the CryptAPI
 signature before processing. Requests failing verification are rejected, never credited.
 
 # Secrets stay server-side only
-The pod URL, Runpod API key, gateway secret, and `AUTH_SECRET` must never be exposed to the
+The model URL, `LLAMA_API_KEY`, gateway secret, and `AUTH_SECRET` must never be exposed to the
 client. They are read from the environment in server-only modules and never sent in API
 responses, props, or client bundles.
 
-# Pod automation: ensure running before first chat, stop after idle
-The first chat request ensures the pod is running (`POST /v2/pods/{id}/action` start) and
-polls `llama-server /health` before streaming. An idle stopper halts the pod after
-`POD_IDLE_TIMEOUT_SECONDS` (default 10 minutes). Do not bypass this lifecycle with direct
-static pod URLs.
+# Inference runs on Modal and nothing else
+Modal is the only inference backend, and it scales its own app to zero. The first chat request
+polls `LLAMA_SERVER_URL/health` (bounded by `POD_WARMUP_TIMEOUT_SECONDS`) until the model
+answers, then streams from `/v1/chat/completions`. Do not add a pod lifecycle, a provider
+switch, or a second backend.
 
 # Configuration comes from environment, never committed
-Required env vars: `AUTH_SECRET` (openssl rand -hex 32), `RUNPOD_API_KEY`, `RUNPOD_POD_ID`,
-`LLAMA_SERVER_URL`, `GATEWAY_WEBHOOK_SECRET`, `BASE_URL`, and `CRYPTAPI_WALLETS_<COIN>` per
+Required env vars: `AUTH_SECRET` (openssl rand -hex 32), `LLAMA_SERVER_URL`, `LLAMA_API_KEY`,
+`LLAMA_MODEL_ID`, `GATEWAY_WEBHOOK_SECRET`, `BASE_URL`, and `CRYPTAPI_WALLETS_<COIN>` per
 accepted coin. `.env` is never committed; `.env.example` documents the variables.
 
 # Local webhook testing uses a tunnel

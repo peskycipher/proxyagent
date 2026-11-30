@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Creates a WAF custom rule that lets webhook deliveries (vast.ai, CryptAPI,
-# gateway callbacks) reach /api/webhooks/* on the proxyagent.rent zone.
+# Creates a WAF custom rule that lets webhook deliveries (CryptAPI gateway
+# callbacks) reach /api/webhooks/* on the proxyagent.rent zone.
 #
 # Why: the zone's Cloudflare protection (managed rules / security level /
 # browser integrity check) blocks provider webhook deliveries → 403.
-# vast.ai signs deliveries with the X-Vast-Signature-256 HMAC (already verified
-# in the app) and publishes no source IP allowlist; CryptAPI delivers via
+# CryptAPI delivers via
 # 51.77.105.132 / 135.125.112.47 through their proxy — so the skip is
 # path-based, not IP-based.
 #
@@ -26,7 +25,7 @@ set -euo pipefail
 
 ZONE_ID="ff42629917f8f4ce16f71273d4dd0cd5" # proxyagent.rent
 PHASE="http_request_firewall_custom"       # zone-level WAF custom rules
-RULE_DESCRIPTION="Allow webhook deliveries (vast.ai / CryptAPI / gateway)"
+RULE_DESCRIPTION="Allow webhook deliveries (CryptAPI / gateway)"
 EXPRESSION='(http.host eq "proxyagent.rent" and starts_with(http.request.uri.path, "/api/webhooks/"))'
 
 API="https://api.cloudflare.com/client/v4"
@@ -91,13 +90,6 @@ if echo "$RESP" | jq -e .success >/dev/null; then
   echo "OK. Zone custom rules now:"
   echo "$RESP" | jq -r '.result.rules[] | "  \(.id)  \(.description)  [enabled=\(.enabled)]"'
   echo
-  echo "Next: repoint the vast.ai webhook from workers.dev back to the real domain"
-  echo "  (webhook #348 currently targets https://proxy-agent.silentoverride.workers.dev/api/webhooks/vast):"
-  echo "  curl -X PUT 'https://api.vast.ai/api/v0/webhooks/348/' \\"
-  echo "       -H \"Authorization: Bearer \$VAST_API_KEY\" \\"
-  echo "       -d '{\"url\": \"https://proxyagent.rent/api/webhooks/vast\"}'"
-  echo
-  echo "Then test with vast's test delivery (POST https://api.vast.ai/api/v0/webhooks/348/test/)."
 else
   echo "API call failed:" >&2
   echo "$RESP" | jq . >&2

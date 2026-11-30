@@ -15,32 +15,18 @@
       "database_id": "bb726e2e-e54b-4892-982a-dd3e6ef7f62b"
     }
   ],
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "POD_CONTROLLER",
-        "class_name": "PodController"
-      },
-      {
-        "name": "USER_POD_CONTROLLER",
-        "class_name": "UserPodController"
-      }
-    ]
-  },
   "send_email": [
     {
       "name": "NOTIFY_OPS",
       "destination_address": "payments@proxyagent.rent"
     }
   ],
+  // The PodController and UserPodController classes are gone (Modal scales
+  // itself); this migration retires them on the deployed worker.
   "migrations": [
     {
-      "tag": "v1",
-      "new_sqlite_classes": ["PodController"]
-    },
-    {
-      "tag": "v2",
-      "new_sqlite_classes": ["UserPodController"]
+      "tag": "v3",
+      "deleted_classes": ["PodController", "UserPodController"]
     }
   ],
   "observability": {

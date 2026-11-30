@@ -1,5 +1,5 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { getDb, newId, operatorSeedStatements } from "@/lib/db";
+import { getDb, newId } from "@/lib/db";
 
 /** scrypt hash: scrypt$N$salt$hash (all hex) — no external deps. */
 function hashPassword(password: string): string {
@@ -16,13 +16,6 @@ export function verifyPassword(password: string, stored: string): boolean {
   return timingSafeEqual(hash, Buffer.from(hashHex, "hex"));
 }
 
-/**
- * Every new account starts standard. Which account is the operator is not a
- * signup-time decision: the schema seeds that flag once, and afterwards the
- * column is the only authority, so a deliberate demotion survives a deploy.
- */
-const NEW_ACCOUNT_TYPE = "standard";
-
 export async function createUser(email: string, password: string): Promise<string> {
   const normalized = email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) throw new Error("invalid email");
@@ -31,18 +24,13 @@ export async function createUser(email: string, password: string): Promise<strin
   try {
     await (await getDb())
       .run(
-        "INSERT INTO users (id, email, password_hash, balance_seconds, account_type, created_at) VALUES (?,?,?,0,?,?)",
-        id, normalized, hashPassword(password), NEW_ACCOUNT_TYPE, Date.now(),
+        "INSERT INTO users (id, email, password_hash, balance_seconds, created_at) VALUES (?,?,?,0,?)",
+        id, normalized, hashPassword(password), Date.now(),
       );
   } catch (e) {
     if (String((e as Error).message).includes("UNIQUE")) throw new Error("email already registered");
     throw e;
   }
-  // A fresh database claims the seed marker before anyone signs up, so the
-  // operator's promotion is applied here instead of waiting for a later boot.
-  // No-ops once claimed.
-  const db = await getDb();
-  for (const sql of operatorSeedStatements()) await db.run(sql).catch(() => undefined);
   return id;
 }
 
@@ -61,8 +49,8 @@ export async function upsertUserByEmail(email: string): Promise<string | null> {
   try {
     const throwaway = hashPassword(randomBytes(32).toString("hex"));
     await db.run(
-      "INSERT INTO users (id, email, password_hash, balance_seconds, account_type, created_at) VALUES (?,?,?,0,?,?)",
-      id, normalized, throwaway, NEW_ACCOUNT_TYPE, Date.now(),
+      "INSERT INTO users (id, email, password_hash, balance_seconds, created_at) VALUES (?,?,?,0,?)",
+      id, normalized, throwaway, Date.now(),
     );
   } catch (e) {
     if (!String((e as Error).message).includes("UNIQUE")) throw e;
@@ -70,8 +58,6 @@ export async function upsertUserByEmail(email: string): Promise<string | null> {
     const row = await db.get<{ id: string }>("SELECT id FROM users WHERE email = ?", normalized);
     return row?.id ?? null;
   }
-  // Same reason as createUser: an OAuth account may be the operator's first.
-  for (const sql of operatorSeedStatements()) await db.run(sql).catch(() => undefined);
   return id;
 }
 
@@ -84,9 +70,9 @@ export async function getUserByEmail(email: string): Promise<{ id: string; email
   return row ?? null;
 }
 
-export async function getUserById(id: string): Promise<{ id: string; email: string; balance_seconds: number; avatar: string | null; username: string | null; account_type: string } | null> {
+export async function getUserById(id: string): Promise<{ id: string; email: string; balance_seconds: number; avatar: string | null; username: string | null } | null> {
   const row = await (await getDb())
-    .get<{ id: string; email: string; balance_seconds: number; avatar: string | null; username: string | null; account_type: string }>("SELECT id, email, balance_seconds, avatar, username, account_type FROM users WHERE id = ?", id);
+    .get<{ id: string; email: string; balance_seconds: number; avatar: string | null; username: string | null }>("SELECT id, email, balance_seconds, avatar, username FROM users WHERE id = ?", id);
   return row ?? null;
 }
 

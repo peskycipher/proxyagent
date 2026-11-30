@@ -1,14 +1,13 @@
 import { z } from "zod";
 import { requireUser, unauthorized } from "@/lib/route-session";
 import { balanceSeconds } from "@/lib/credits";
-import { ensureModelUp, modelChat, touchModelActivity } from "@/lib/inference";
+import { ensureModelUp, modelChat } from "@/lib/inference";
 import {
   openAiSseDelta,
   openBilledRequest,
   persistAssistantMessage,
 } from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
-import { gpuBalance } from "@/lib/gpu/store";
 import { historyBudgets, trimHistory } from "@/lib/chat/chat-history";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
@@ -51,7 +50,7 @@ export async function POST(req: Request) {
     debitRef: (id) => `chat:${id}`,
   });
   if (request instanceof Response) return request;
-  const { gpu, stream: bs, cleanup: streamCleanup } = request;
+  const { stream: bs, cleanup: streamCleanup } = request;
 
   if (!chatRow) {
     await db.run(
@@ -114,9 +113,7 @@ export async function POST(req: Request) {
           send("done", {
             billedSeconds: billed,
             chatId: effectiveChatId,
-            balanceSeconds: gpu
-              ? await gpuBalance(userId, gpu.clusterId)
-              : await balanceSeconds(userId),
+            balanceSeconds: await balanceSeconds(userId),
           });
           track("chat.completed", {
             "app.user.id": userId,
@@ -134,21 +131,15 @@ export async function POST(req: Request) {
       };
 
       try {
-        // 1) Model warmup with live status events (pod start can take minutes).
-        //     A dedicated instance is already up — no warmup poll.
-        if (!gpu) {
-          await ensureModelUp(
-            (msg) => send("status", { status: msg }),
-            bs.aborter.signal,
-          );
-        }
-
-        // 2) Stream from the active provider (OpenAI-compatible /v1/chat/completions).
-        const upstreamRes = await modelChat(
-          history,
+        // 1) Model warmup with live status events (a cold container takes a
+        //     while to load weights).
+        await ensureModelUp(
+          (msg) => send("status", { status: msg }),
           bs.aborter.signal,
-          gpu ? { base: gpu.base, apiKey: gpu.apiKey, model: gpu.model } : undefined,
         );
+
+        // 2) Stream from Modal (OpenAI-compatible /v1/chat/completions).
+        const upstreamRes = await modelChat(history, bs.aborter.signal);
         if (!upstreamRes.ok || !upstreamRes.body) {
           logger.error("model upstream error", {
             chatId: effectiveChatId,
@@ -177,9 +168,6 @@ export async function POST(req: Request) {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          // Dedicated: the BilledStream heartbeat owns the idle-deadline
-          // touch — a DO call per chunk would hammer the actor.
-          if (!gpu) touchModelActivity();
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
           buffer = lines.pop() ?? "";

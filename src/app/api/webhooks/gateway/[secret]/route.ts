@@ -1,6 +1,5 @@
 import { getGatewayPubKey, senderIpAllowed, usdCentsFromConvertJson, verifyWebhookSignature } from "@/lib/gateway";
 import { confirmPurchase, getPurchase } from "@/lib/purchases";
-import { fireAutoRent } from "@/lib/gpu/autorent";
 import { sendPaymentEmail } from "@/lib/mailer";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
@@ -120,10 +119,6 @@ async function handle(req: Request, { params }: { params: Promise<{ secret: stri
           seconds: purchase.seconds,
           amountUsdCents: purchase.amount_usd_cents,
         });
-        // Auto-rent (fire-and-forget): a confirmed cluster-pack purchase
-        // starts the buyer's dedicated instance on the purchased My GPU
-        // model. Best effort — failure logs; never fails this webhook.
-        await fireAutoRent(purchase.user_id, purchase.id);
       }
     }
   }

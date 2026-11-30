@@ -56,7 +56,6 @@ export async function createPurchase(
   }
   // The pack price comes from the quote's own pack list, so the amount charged
   // is literally the amount shown.
-  const rateCents = quote?.rateCents ?? null;
   const row: PurchaseRow = {
     id: newId("pur"),
     user_id: userId,

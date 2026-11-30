@@ -135,7 +135,6 @@ describe("clusterById", () => {
     expect(clusterById("h100sxmx2")).toMatchObject({
       gpuName: "H100 SXM",
       numGpus: 2,
-      costHrUsd: 5.0,
       note: "optimal",
     });
   });

@@ -281,6 +281,10 @@ export const MIGRATIONS = [
   "ALTER TABLE users ADD COLUMN avatar TEXT",
   // Optional public username (unique among set values, case-insensitive).
   "ALTER TABLE users ADD COLUMN username TEXT",
+  // Uniqueness is enforced only for non-NULL usernames. This stays in the
+  // ordered list rather than the declaration: a database that predates the
+  // column must add it first, and an index statement before its column fails.
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
   // Provider profile picture URL captured at link time (avatar fallback).
   "ALTER TABLE linked_accounts ADD COLUMN provider_picture TEXT",
   // Per-GPU credit packs: purchases carry the cluster they price against,
@@ -425,9 +429,6 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_linked_provider_account ON linked_accounts(provider, provider_account_id);
-
--- Uniqueness is enforced only for non-NULL usernames.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL;
 
 -- Models the portal's "Model to run" select offers, managed from /admin.
 CREATE TABLE IF NOT EXISTS offered_models (

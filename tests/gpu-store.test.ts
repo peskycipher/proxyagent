@@ -53,6 +53,8 @@ describe("gpu store billing", () => {
     const m = await fresh();
     const uid = await m.createUser("a@example.com", "password123");
     await m.creditGpu(uid, CLUSTER, 100, "pur-1");
+    // The tick claims a rental window, so a rental row must exist.
+    await m.putPodRow(uid, { cluster_id: CLUSTER, instance_id: 1, state: "running", billed_upto: 1_000 });
     const first = await m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 1_000 + 30_000, ref: "gpu:test:instance:1" });
     expect(first.billedSeconds).toBe(30);
     expect(first.balanceSeconds).toBe(70);
@@ -77,6 +79,7 @@ describe("gpu store billing", () => {
     const m = await fresh();
     const uid = await m.createUser("b@example.com", "password123");
     await m.creditGpu(uid, CLUSTER, 50, "pur-1");
+    await m.putPodRow(uid, { cluster_id: CLUSTER, instance_id: 1, state: "running", billed_upto: 1_000 });
 
     const [first, second] = await Promise.all([
       m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 51_000, ref: "gpu:test:instance:1" }),
@@ -92,9 +95,27 @@ describe("gpu store billing", () => {
     }
   });
 
+  it("bills one window once even when the balance could cover it twice", async () => {
+    // The balance guard alone passes for both ticks here, so only the window
+    // claim can stop a double charge. This is the case the guard could not see.
+    const m = await fresh();
+    const uid = await m.createUser("b2@example.com", "password123");
+    await m.creditGpu(uid, CLUSTER, 10_000, "pur-1");
+    await m.putPodRow(uid, { cluster_id: CLUSTER, instance_id: 1, state: "running", billed_upto: 1_000 });
+
+    const tick = () =>
+      m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 51_000, ref: "gpu:test:instance:1" });
+    const [first, second] = await Promise.all([tick(), tick()]);
+
+    // One 50 s window, charged once, however much balance was available.
+    expect(first.billedSeconds + second.billedSeconds).toBe(50);
+    expect(await m.gpuBalance(uid, CLUSTER)).toBe(9_950);
+  });
+
   it("charges nothing and holds the clock when there is no balance", async () => {
     const m = await fresh();
     const uid = await m.createUser("c2@example.com", "password123");
+    await m.putPodRow(uid, { cluster_id: CLUSTER, instance_id: 1, state: "running", billed_upto: 7_000 });
     const idle = await m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 7_000, nowMs: 7_000 + 30_000, ref: "gpu:test:instance:1" });
     expect(idle).toEqual({ billedSeconds: 0, clockMs: 7_000, balanceSeconds: 0 });
   });

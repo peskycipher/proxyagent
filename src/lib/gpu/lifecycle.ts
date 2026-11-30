@@ -185,9 +185,6 @@ export async function reconcileGpuPod(
       nowMs: now,
       ref: `gpu:${row.cluster_id}:instance:${row.instance_id}`,
     });
-    if (billing.billedSeconds > 0) {
-      await putPodRow(userId, { billed_upto: billing.clockMs });
-    }
     if (billing.balanceSeconds <= 0) {
       await destroyQuietly(userId, { ...row, ...patch }, "balance_exhausted", port);
       return rentalStatus(userId, await getPodRow(userId));

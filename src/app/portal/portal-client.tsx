@@ -247,7 +247,7 @@ export default function PortalClient({
           currencySlot={currencySlot}
           tiersSlot={dedicatedMode ? tiersSlot : null}
           quoteUnavailable={quoteUnavailable}
-          offerAutoRent={!!cluster}
+          offerAutoRent={cluster?.rentable ?? false}
           onBalanceUpdate={setBalance}
         />
       </div>

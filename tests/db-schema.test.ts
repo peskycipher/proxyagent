@@ -67,9 +67,18 @@ describe("declared schema materialises", () => {
       );
       for (const table of DECLARED_TABLES) expect(live, `${table} not created`).toContain(table);
       db.close();
-      // A fresh database carries the unique-name index too; it used to exist
-      // only in the migration pass, so a SCHEMA-only build lacked it.
+      // The unique-name index lives in the ordered changes, not the
+      // declaration: a database that predates the column must add it first,
+      // and an index statement before its column fails. A boot therefore runs
+      // the whole list, which the replay test below covers.
       const db2 = new Database(file);
+      for (const sql of MIGRATIONS) {
+        try {
+          db2.exec(sql);
+        } catch (e) {
+          expect(String((e as Error).message)).toMatch(/duplicate column|already exists/i);
+        }
+      }
       const indexes = (
         db2.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{ name: string }>
       ).map((r) => r.name);

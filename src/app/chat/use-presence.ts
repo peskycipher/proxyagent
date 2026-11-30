@@ -32,7 +32,7 @@ export function usePresence({ onBalance }: { onBalance: (seconds: number | null)
         const res = await fetch("/api/chat-presence", { method: "POST" });
         const body = await jsonSafe<{ balanceSeconds?: number; backend?: BackendEvent | null }>(res);
         if (res.status === 401) {
-          // Sliding session expired (5 min of inactivity): back to login.
+          // Sliding session expired (15 min of inactivity): back to login.
           stopped = true;
           if (timer) clearInterval(timer);
           router.push("/login");

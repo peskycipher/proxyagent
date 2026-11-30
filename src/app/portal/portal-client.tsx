@@ -247,8 +247,8 @@ export default function PortalClient({
               {quoteUnavailable
                 ? "Live GPU rate unavailable, so dedicated rentals can't be priced right now. Shared time credits above are unaffected and can still be bought."
                 : cluster && cluster.rateHrUsd !== null
-                  ? `Pricing ${cluster.gpuName} × ${cluster.numGpus} at $${cluster.rateHrUsd.toFixed(2)}/h (live Vast rate + 20%). Credits land on that cluster's pack — start the instance in Chat → My GPU.`
-                  : "Select a cluster above to price the time blocks."}
+                  ? `Renting ${cluster.gpuName} × ${cluster.numGpus} at $${cluster.rateHrUsd.toFixed(2)}/h (live Vast rate + 20%). Buying hours banks them on that cluster; start the instance in Chat → My GPU, and it bills while it exists.`
+                  : "Select a cluster above to price the rental hours."}
             </div>
           </div>
         )}
@@ -259,6 +259,7 @@ export default function PortalClient({
           currencySlot={currencySlot}
           tiersSlot={dedicatedMode ? tiersSlot : null}
           quoteUnavailable={quoteUnavailable}
+          offerAutoRent={!!cluster}
           onBalanceUpdate={setBalance}
         />
       </div>

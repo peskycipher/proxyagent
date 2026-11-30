@@ -163,6 +163,16 @@ done
 curl -fsS http://127.0.0.1:8080/health | head -c 500 || echo "health not ready"
 echo
 
+# What the engine actually runs with. --context is the total window and --parallel
+# divides it, so a raised slot count can silently shrink each conversation. Print
+# both from the server itself; a flag Strata ignored shows up here, not in chat.
+curl -fsS -H "Authorization: Bearer \${API_KEY}" http://127.0.0.1:8080/props \\
+  | python3 -c 'import json,sys
+p = json.load(sys.stdin)
+g = p.get("default_generation_settings") or {}
+print("effective context", g.get("n_ctx"), "slots", p.get("total_slots"))' \\
+  || echo "props unreadable; check /workspace/strata.log"
+
 if [ -n "\${CF_TUNNEL_TOKEN:-}" ]; then
   if [ ! -x /usr/local/bin/cloudflared ]; then
     curl -fsSL -o /usr/local/bin/cloudflared \\

@@ -16,6 +16,9 @@ const bodySchema = z.object({
   clusterId: z.string().regex(/^[a-z0-9]{3,32}$/).optional(),
   /** The My GPU model selected in the My GPU modal — served by auto-rent. */
   modelId: z.string().regex(/^[a-z0-9._-]{4,64}$/).optional(),
+  /** Start the rental as soon as the payment confirms. Off by default: buying
+   *  hours must not begin billing a box the buyer never asked to run. */
+  autorent: z.boolean().optional(),
 });
 
 export async function POST(req: Request) {
@@ -23,7 +26,7 @@ export async function POST(req: Request) {
   if (!user) return unauthorized();
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid request" }, { status: 400 });
-  const { hours, coin, clusterId, modelId } = parsed.data;
+  const { hours, coin, clusterId, modelId, autorent } = parsed.data;
   if (clusterId && !clusterById(clusterId)) {
     return NextResponse.json({ error: "unknown cluster" }, { status: 400 });
   }
@@ -45,7 +48,7 @@ export async function POST(req: Request) {
   const nonce = randomBytes(16).toString("hex");
   let purchase;
   try {
-    purchase = await createPurchase(user.id, hours, coin, nonce, clusterId, modelId);
+    purchase = await createPurchase(user.id, hours, coin, nonce, clusterId, modelId, autorent);
   } catch (e) {
     // Unpriced market: createPurchase inserts nothing and charges nothing —
     // no catalog estimate is ever charged for a per-GPU pack.

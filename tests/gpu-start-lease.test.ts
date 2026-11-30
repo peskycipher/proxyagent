@@ -112,8 +112,8 @@ describe("gpu start lease (per-user instance-creation reservation)", () => {
     );
 
     const uid = await m.users.createUser("r@example.com", "password123");
-    const pa = await m.purchases.createPurchase(uid, 6, "btc", "na", "rtx4090x4", "modelA");
-    const pb = await m.purchases.createPurchase(uid, 6, "btc", "nb", "rtx3090x4", "modelB");
+    const pa = await m.purchases.createPurchase(uid, 6, "btc", "na", "rtx4090x4", "modelA", true);
+    const pb = await m.purchases.createPurchase(uid, 6, "btc", "nb", "rtx3090x4", "modelB", true);
 
     // The production confirm→fire branch, both purchases racing at once.
     // Launch both; the winner blocks inside createInstance until released.

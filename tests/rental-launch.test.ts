@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { ONSTARTUP_SCRIPT } from "@/lib/gpu/onstartup-script";
 
@@ -38,5 +39,24 @@ describe("rental launch (Strata setup.sh)", () => {
     expect(ONSTARTUP_SCRIPT).toContain("--vision no");
     expect(ONSTARTUP_SCRIPT).toContain("--api-key ");
     expect(ONSTARTUP_SCRIPT).toContain("API_KEY required");
+  });
+
+  it("is valid bash, with shell variables still live in it", () => {
+    // A mis-escaped `${...}` either interpolates at build time (crashing the
+    // module) or leaves a stray backslash in the shipped script. Both are
+    // caught here instead of by a rental that never comes up.
+    const res = spawnSync("bash", ["-n"], { input: ONSTARTUP_SCRIPT, encoding: "utf8" });
+    expect(res.stderr).toBe("");
+    expect(res.status).toBe(0);
+    // The auth header must expand in the shell, not have been resolved by TS.
+    expect(ONSTARTUP_SCRIPT).toContain('Authorization: Bearer ${API_KEY}');
+  });
+
+  it("reports the window and slot count the engine actually runs with", () => {
+    // --context is the total and --parallel divides it, so a raised slot count
+    // silently shrinks each conversation unless the rental log says so.
+    expect(ONSTARTUP_SCRIPT).toContain("/props");
+    expect(ONSTARTUP_SCRIPT).toContain('"effective context"');
+    expect(ONSTARTUP_SCRIPT).toContain('p.get("total_slots")');
   });
 });

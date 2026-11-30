@@ -16,13 +16,12 @@ export function verifyPassword(password: string, stored: string): boolean {
   return timingSafeEqual(hash, Buffer.from(hashHex, "hex"));
 }
 
-/** The one operator account; every other user is 'standard'. */
-const ADMIN_EMAIL = "peskycipher@gmail.com";
-
-/** 'admin' for the operator account, 'standard' for everyone else. */
-function accountTypeFor(email: string): "admin" | "standard" {
-  return email === ADMIN_EMAIL ? "admin" : "standard";
-}
+/**
+ * Every new account starts standard. Which account is the operator is not a
+ * signup-time decision: the schema seeds that flag once, and afterwards the
+ * column is the only authority, so a deliberate demotion survives a deploy.
+ */
+const NEW_ACCOUNT_TYPE = "standard";
 
 export async function createUser(email: string, password: string): Promise<string> {
   const normalized = email.trim().toLowerCase();
@@ -33,7 +32,7 @@ export async function createUser(email: string, password: string): Promise<strin
     await (await getDb())
       .run(
         "INSERT INTO users (id, email, password_hash, balance_seconds, account_type, created_at) VALUES (?,?,?,0,?,?)",
-        id, normalized, hashPassword(password), accountTypeFor(normalized), Date.now(),
+        id, normalized, hashPassword(password), NEW_ACCOUNT_TYPE, Date.now(),
       );
   } catch (e) {
     if (String((e as Error).message).includes("UNIQUE")) throw new Error("email already registered");
@@ -58,7 +57,7 @@ export async function upsertUserByEmail(email: string): Promise<string | null> {
     const throwaway = hashPassword(randomBytes(32).toString("hex"));
     await db.run(
       "INSERT INTO users (id, email, password_hash, balance_seconds, account_type, created_at) VALUES (?,?,?,0,?,?)",
-      id, normalized, throwaway, accountTypeFor(normalized), Date.now(),
+      id, normalized, throwaway, NEW_ACCOUNT_TYPE, Date.now(),
     );
   } catch (e) {
     if (!String((e as Error).message).includes("UNIQUE")) throw e;

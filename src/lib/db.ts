@@ -187,6 +187,7 @@ export const DECLARED_TABLES = [
   "credit_txns",
   "chats",
   "messages",
+  "app_seeds",
   "chat_locks",
   "linked_accounts",
   "offered_models",
@@ -252,11 +253,11 @@ function ensureD1Schema(d1: D1Like): Promise<unknown> {
 }
 
 /**
- * Column additions applied idempotently on top of SCHEMA for databases created
- * before the column existed. Duplicate-column errors are tolerated (the column
- * already exists from SCHEMA on fresh databases).
+ * Ordered changes applied on top of SCHEMA. Exported so the migration pass can
+ * be exercised through the module's interface (replay on a warm database)
+ * rather than by reaching into its internals.
  */
-const MIGRATIONS = [
+export const MIGRATIONS = [
   "ALTER TABLE purchases ADD COLUMN nonce TEXT",
   // Page-open metering clock (ms timestamp of last presence billing tick).
   "ALTER TABLE users ADD COLUMN open_billed_at INTEGER",
@@ -279,18 +280,15 @@ const MIGRATIONS = [
   // Account role. New rows get 'standard' from the column default; the seed
   // below pins the operator account to 'admin' (idempotent).
   "ALTER TABLE users ADD COLUMN account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin'))",
-  "UPDATE users SET account_type = 'admin' WHERE email = 'peskycipher@gmail.com'",
-  // Models the portal's "Model to run" select offers, managed from /admin.
-  // hf_repo is the Hugging Face repo the instance serves (owner/name).
-  "CREATE TABLE IF NOT EXISTS offered_models (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  hf_repo TEXT,\n  cluster_ids TEXT NOT NULL,\n  created_at INTEGER NOT NULL\n)",
-  "ALTER TABLE offered_models ADD COLUMN hf_repo TEXT",
-  // Run parameters captured from the model's README (quant, context, sampler).
-  // The portal derives its GPU search filters from these; it stores no clusters.
-  "ALTER TABLE offered_models ADD COLUMN config TEXT",
-  "CREATE TABLE IF NOT EXISTS gpu_balances (\n  user_id TEXT NOT NULL REFERENCES users(id),\n  cluster_id TEXT NOT NULL,\n  balance_seconds INTEGER NOT NULL DEFAULT 0 CHECK (balance_seconds >= 0),\n  PRIMARY KEY (user_id, cluster_id)\n)",
-  "CREATE TABLE IF NOT EXISTS user_pods (\n  user_id TEXT PRIMARY KEY REFERENCES users(id),\n  cluster_id TEXT NOT NULL,\n  instance_id INTEGER,\n  state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off','starting','running')),\n  endpoint TEXT,\n  api_key TEXT,\n  billed_upto INTEGER,\n  last_activity_at INTEGER,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n)",
-  // Lock ownership token (see lib/chat/chat-lock.ts). Added after the table
-  // shipped, so existing databases gain it here; new ones get it in SCHEMA.
+  // Seed the operator flag exactly once, and only once the account exists.
+  // Inferring "already seeded" from the users table fails: after a deliberate
+  // demotion "no admin exists" is true again and the seed would re-promote.
+  // So the marker carries the decision. It is claimed only when the operator
+  // row is present, so a fresh database leaves it unclaimed until that person
+  // signs up; and it is consumed in the same pass that promotes, so a later
+  // boot finds nothing to claim and the column stays the sole authority.
+  "UPDATE users SET account_type = 'admin' WHERE email = 'peskycipher@gmail.com' AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
+  "INSERT INTO app_seeds (name, applied_at) SELECT 'operator_admin', CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE EXISTS (SELECT 1 FROM users WHERE email = 'peskycipher@gmail.com') AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
   "ALTER TABLE chat_locks ADD COLUMN token TEXT NOT NULL DEFAULT ''",
   // Per-user start reservation: exactly one lifecycle.start creates at a time
   // (two racing purchases both see the pod off; the loser must not create).
@@ -386,6 +384,12 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_txns_user ON credit_txns(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, created_at);
+
+-- One-shot records of work that must happen exactly once per database.
+CREATE TABLE IF NOT EXISTS app_seeds (
+  name TEXT PRIMARY KEY,
+  applied_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS chat_locks (
   user_id TEXT PRIMARY KEY REFERENCES users(id),

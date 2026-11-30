@@ -78,13 +78,28 @@ function openLocalDb(): SqliteDb {
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
-  db.exec(SCHEMA);
+  // Same ordered sequence as the D1 path, same per-statement tolerance.
+  for (const sql of sqlStatements(SCHEMA)) {
+    try {
+      db.exec(sql);
+    } catch {
+      // already applied
+    }
+  }
   for (const sql of MIGRATIONS) {
     try {
       db.exec(sql);
     } catch {
       // duplicate column / already applied
     }
+  }
+  const live = new Set(
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
+      .map((r) => r.name),
+  );
+  const missing = DECLARED_TABLES.filter((t) => !live.has(t));
+  if (missing.length > 0) {
+    console.error("schema mismatch: declared tables missing from the database", { missing });
   }
   return db;
 }
@@ -155,16 +170,84 @@ export function sqlStatements(sql: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Everything the schema module owns: the declared tables and columns, the
+ * order changes are applied, and the check that the live database matches the
+ * declaration. Both drivers run this same sequence.
+ */
+
+/**
+ * Tables this application requires. Kept beside the declaration so a boot can
+ * compare the two; a table missing here is a bug in this file, not in a
+ * deployment.
+ */
+export const DECLARED_TABLES = [
+  "users",
+  "purchases",
+  "credit_txns",
+  "chats",
+  "messages",
+  "chat_locks",
+  "linked_accounts",
+  "offered_models",
+  "gpu_balances",
+  "user_pods",
+  "gpu_start_leases",
+] as const;
+
+/**
+ * Apply one statement list in order, tolerating only "already applied".
+ *
+ * Sequential, never `Promise.all`: dependent DDL (create a table, then add a
+ * column to it) has no order guarantee across separate requests. Not one batch
+ * either: `ALTER TABLE ADD COLUMN` has no `IF NOT EXISTS` form, and a
+ * duplicate-column error aborts an entire D1 batch, so tolerance has to be per
+ * statement. See docs/research/sql-portability.md §4.
+ */
+async function runSequential(
+  statements: readonly string[],
+  run: (sql: string) => Promise<unknown>,
+): Promise<void> {
+  for (const sql of statements) {
+    try {
+      await run(sql);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/duplicate column|already exists/i.test(message)) continue;
+      console.error("schema statement failed", { sql: sql.slice(0, 120), message });
+    }
+  }
+}
+
+/** Log the declared tables the live database is missing. Never throws. */
+async function verifyDeclaredTables(listTables: () => Promise<string[]>): Promise<void> {
+  try {
+    const live = new Set(await listTables());
+    const missing = DECLARED_TABLES.filter((t) => !live.has(t));
+    if (missing.length > 0) {
+      console.error("schema mismatch: declared tables missing from the database", { missing });
+    }
+  } catch (e) {
+    console.error("schema mismatch check failed", { error: (e as Error).message });
+  }
+}
+
 function ensureD1Schema(d1: D1Like): Promise<unknown> {
   // Idempotent (CREATE ... IF NOT EXISTS); runs once per isolate. Cheap on
   // cold start; a real migration workflow can replace this later.
-  d1SchemaReady ??= d1
-    .batch(sqlStatements(SCHEMA).map((sql) => d1.prepare(sql)))
-    .then(() => applyD1Migrations(d1))
-    .catch((e) => {
-      d1SchemaReady = null;
-      throw e;
+  d1SchemaReady ??= (async () => {
+    await runSequential(sqlStatements(SCHEMA), (sql) => d1.prepare(sql).run());
+    await runSequential(MIGRATIONS, (sql) => d1.prepare(sql).run());
+    await verifyDeclaredTables(async () => {
+      const res = await d1
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all<{ name: string }>();
+      return (res.results ?? []).map((r) => r.name);
     });
+  })().catch((e) => {
+    d1SchemaReady = null;
+    throw e;
+  });
   return d1SchemaReady;
 }
 
@@ -214,24 +297,6 @@ const MIGRATIONS = [
   "CREATE TABLE IF NOT EXISTS gpu_start_leases (\n  user_id TEXT PRIMARY KEY REFERENCES users(id),\n  lease_id TEXT NOT NULL,\n  expires_at INTEGER NOT NULL\n)",
 ];
 
-function applyD1Migrations(d1: D1Like): Promise<unknown> {
-  return Promise.all(
-    MIGRATIONS.map((sql) =>
-      d1
-        .prepare(sql)
-        .run()
-        // Expected: "duplicate column name" / "already exists" on re-run.
-        // Anything else (syntax, missing table) must be visible, not silent:
-        // a swallowed error here is how missing tables went unnoticed.
-        .catch((e: unknown) => {
-          const message = e instanceof Error ? e.message : String(e);
-          if (!/duplicate column|already exists/i.test(message)) {
-            console.error("d1 migration failed", { sql: sql.slice(0, 120), message });
-          }
-        }),
-    ),
-  );
-}
 
 async function getD1(): Promise<D1Like | null> {
   try {
@@ -273,6 +338,7 @@ CREATE TABLE IF NOT EXISTS users (
   open_billed_at INTEGER,
   avatar TEXT,
   username TEXT,
+  account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin')),
   created_at INTEGER NOT NULL
 );
 
@@ -288,7 +354,8 @@ CREATE TABLE IF NOT EXISTS purchases (
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
   nonce TEXT,
-  model_id TEXT
+  model_id TEXT,
+  cluster_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS credit_txns (
@@ -342,6 +409,16 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_linked_provider_account ON linked_accounts(provider, provider_account_id);
+
+-- Models the portal's "Model to run" select offers, managed from /admin.
+CREATE TABLE IF NOT EXISTS offered_models (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  hf_repo TEXT,
+  cluster_ids TEXT NOT NULL,
+  config TEXT,
+  created_at INTEGER NOT NULL
+);
 
 -- Per-GPU credit packs: prepaid instance-time balances per user+cluster.
 CREATE TABLE IF NOT EXISTS gpu_balances (

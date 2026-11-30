@@ -2,7 +2,7 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { sqlStatements, SCHEMA, DECLARED_TABLES } from "@/lib/db";
+import { sqlStatements, SCHEMA, MIGRATIONS, DECLARED_TABLES, declarationStatements } from "@/lib/db";
 
 // Regression: SCHEMA was split on ";" without stripping "--" comments. A
 // comment whose prose contained a semicolon ("advances billed_upto; the
@@ -67,6 +67,23 @@ describe("declared schema materialises", () => {
       );
       for (const table of DECLARED_TABLES) expect(live, `${table} not created`).toContain(table);
       db.close();
+      // The unique-name index lives in the ordered changes, not the
+      // declaration: a database that predates the column must add it first,
+      // and an index statement before its column fails. A boot therefore runs
+      // the whole list, which the replay test below covers.
+      const db2 = new Database(file);
+      for (const sql of MIGRATIONS) {
+        try {
+          db2.exec(sql);
+        } catch (e) {
+          expect(String((e as Error).message)).toMatch(/duplicate column|already exists/i);
+        }
+      }
+      const indexes = (
+        db2.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{ name: string }>
+      ).map((r) => r.name);
+      expect(indexes).toContain("idx_users_username");
+      db2.close();
     } finally {
       fs.rmSync(file, { force: true });
     }
@@ -112,4 +129,83 @@ describe("D1 adapter against a real binding", () => {
     const live = new Set((res.results ?? []).map((r) => r.name));
     for (const table of DECLARED_TABLES) expect(live, `${table} not created on D1`).toContain(table);
   }, 120_000);
+});
+
+// The declaration is the single authority. A database built from it, then
+// replayed against the ordered changes, must be identical: a column that
+// exists in only one of the two lists is the bug this catches.
+describe("declaration and migration pass agree", () => {
+  const columnsOf = (db: { prepare: (sql: string) => { all: () => unknown } }) => {
+    const out: Record<string, string[]> = {};
+    for (const table of DECLARED_TABLES) {
+      const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      out[table] = rows.map((r) => r.name).sort();
+    }
+    return out;
+  };
+
+  it("replaying the ordered changes on a declared database changes nothing", async () => {
+    const { default: Database } = await import("better-sqlite3");
+    const file = path.join(os.tmpdir(), `schema-replay-${process.pid}-${Date.now()}.db`);
+    try {
+      const db = new Database(file);
+      // Exactly what a boot does: the declaration, then every ordered change,
+      // tolerating the ones already applied. A fresh database therefore runs
+      // each ALTER against a table that already has the column, which is the
+      // normal case and must not be fatal.
+      for (const sql of declarationStatements()) {
+        try {
+          db.exec(sql);
+        } catch (e) {
+          expect(String((e as Error).message)).toMatch(/duplicate column|already exists/i);
+        }
+      }
+      const before = columnsOf(db);
+      // Every migration is already-applied on this database. Each must be
+      // tolerated, not fatal, or a boot would log a schema failure it did not
+      // have.
+      for (const sql of MIGRATIONS) {
+        try {
+          db.exec(sql);
+        } catch (e) {
+          expect(String((e as Error).message)).toMatch(/duplicate column|already exists/i);
+        }
+      }
+      expect(columnsOf(db)).toEqual(before);
+      db.close();
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  });
+
+  it("every column the migration pass names is declared in SCHEMA", () => {
+    // Read the declaration as text: a column added to one list and not the
+    // other is exactly the divergence this pins.
+    // Group the declaration's statements by table; sqlStatements has already
+    // stripped each terminator, so a regex over a joined string would silently
+    // slice to nothing and pass.
+    const blocks = new Map<string, string>();
+    for (const stmt of sqlStatements(SCHEMA)) {
+      const m = /CREATE TABLE IF NOT EXISTS (\w+)/i.exec(stmt);
+      if (m) blocks.set(m[1], stmt);
+    }
+    for (const sql of MIGRATIONS) {
+      const m = /ALTER TABLE (\w+) ADD COLUMN (\w+)/i.exec(sql);
+      if (!m) continue;
+      const [, table, column] = m;
+      const block = blocks.get(table);
+      expect(block, `${table} not found in SCHEMA`).toBeTruthy();
+      expect(block, `${table}.${column} missing from SCHEMA`).toMatch(
+        new RegExp(`\\b${column}\\b`),
+      );
+    }
+  });
+
+  it("carries no seed statements: the DDL list is schema only", () => {
+    // A seed here replays on every boot and is policy in a statement array.
+    for (const sql of MIGRATIONS) {
+      expect(sql).not.toMatch(/^\s*INSERT/i);
+      expect(sql).not.toMatch(/^\s*UPDATE/i);
+    }
+  });
 });

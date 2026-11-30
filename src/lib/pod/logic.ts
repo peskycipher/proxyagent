@@ -55,38 +55,3 @@ export function decideAlarmAction(input: {
   if (now < stopAt) return { action: "rearm", alarmAt: stopAt };
   return { action: "stop" };
 }
-
-/**
- * Stream leases: userId -> expiry, with TTL sweep. Storage of record lives in
- * the DO; this class holds the in-memory mirror and the sweep/lease rules.
- */
-export class LeaseRegistry {
-  private leases = new Map<string, number>();
-
-  begin(userId: string, now: number, ttlMs: number): void {
-    this.leases.set(userId, now + ttlMs);
-  }
-
-  /** Extend only an existing lease — a renew for an unknown stream is a no-op. */
-  renew(userId: string, now: number, ttlMs: number): void {
-    if (this.leases.has(userId)) this.leases.set(userId, now + ttlMs);
-  }
-
-  end(userId: string): void {
-    this.leases.delete(userId);
-  }
-
-  /** Drop expired leases; return the surviving (live) user ids. */
-  live(now: number): string[] {
-    const live: string[] = [];
-    for (const [userId, expiresAt] of this.leases) {
-      if (expiresAt > now) live.push(userId);
-      else this.leases.delete(userId);
-    }
-    return live;
-  }
-
-  size(): number {
-    return this.leases.size;
-  }
-}

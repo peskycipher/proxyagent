@@ -21,7 +21,7 @@ import { track } from "@/lib/telemetry";
 import { clusterById } from "./catalog";
 import { liveRentalPort, type RentalPort } from "./rental";
 import {
-  debitGpu,
+  billUptime,
   acquireStartLease,
   releaseStartLease,
   getPodRow,
@@ -41,6 +41,12 @@ export interface GpuStatus {
   endpoint: string | null;
   balanceSeconds: number;
   lastActivityAt: number | null;
+  /**
+   * Seconds until the idle rule would destroy the instance, or null when no
+   * rental is running. Computed here because the window comes from server
+   * config; the client shows it, it does not know it.
+   */
+  idleSecondsLeft: number | null;
 }
 
 export class GpuStartError extends Error {}
@@ -168,15 +174,18 @@ export async function reconcileGpuPod(
     // platform from allocation, and the ~40 min weights download is part of
     // what the pack pays for.
     const upto = row.billed_upto ?? now;
-    const elapsed = Math.max(0, Math.floor((now - upto) / 1000));
-    let balance = await gpuBalance(userId, row.cluster_id);
-    if (elapsed > 0 && balance > 0) {
-      const billed = await debitGpu(userId, row.cluster_id, elapsed, `gpu:${row.cluster_id}:instance:${row.instance_id}`);
-      balance -= billed;
-      // billed is seconds; the clock is epoch ms — convert before adding.
-      await putPodRow(userId, { billed_upto: upto + billed * 1000 });
-    }
-    if (balance <= 0) {
+    // One call owns the interval, the clamp, the guard, both ms↔s conversions,
+    // and the balance after the charge. Nothing here subtracts or divides: the
+    // previous version kept its own copy and decided destruction from it, so a
+    // lost guard race left a rental alive on a balance nobody had.
+    const billing = await billUptime({
+      userId,
+      clusterId: row.cluster_id,
+      sinceMs: upto,
+      nowMs: now,
+      ref: `gpu:${row.cluster_id}:instance:${row.instance_id}`,
+    });
+    if (billing.balanceSeconds <= 0) {
       await destroyQuietly(userId, { ...row, ...patch }, "balance_exhausted", port);
       return rentalStatus(userId, await getPodRow(userId));
     }
@@ -289,6 +298,12 @@ async function destroyQuietly(
  * because a caller cannot tell the difference.
  */
 async function rentalStatus(userId: string, row: GpuPodRow | undefined | null): Promise<GpuStatus> {
+  const running = !!row && row.state === "running";
+  // Same deadline the reconcile tick enforces, so the warning a user sees and
+  // the destruction that follows cannot disagree.
+  const idleMs = running && row.last_activity_at
+    ? row.last_activity_at + gpuIdleTimeoutMs() - Date.now()
+    : null;
   return {
     state: row?.state ?? "off",
     clusterId: row?.cluster_id ?? null,
@@ -296,6 +311,7 @@ async function rentalStatus(userId: string, row: GpuPodRow | undefined | null): 
     endpoint: row?.endpoint ?? null,
     balanceSeconds: row ? await gpuBalance(userId, row.cluster_id) : 0,
     lastActivityAt: row?.last_activity_at ?? null,
+    idleSecondsLeft: idleMs === null ? null : Math.max(0, Math.floor(idleMs / 1000)),
   };
 }
 

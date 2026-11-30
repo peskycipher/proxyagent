@@ -57,25 +57,102 @@ export async function creditGpu(
   await ledgerCredit(userId, { kind: "pack", clusterId }, seconds, "gpu_purchase", `gpu:${clusterId}:${ref}`);
 }
 
+/** What one uptime tick did, and the state it left behind. */
+export interface UptimeBilling {
+  /** Seconds actually charged. Zero when nothing was owed or the guard lost. */
+  billedSeconds: number;
+  /** Where the rental clock now stands. */
+  clockMs: number;
+  /** Pack balance AFTER the charge, read back from the database. */
+  balanceSeconds: number;
+}
+
+/** One uptime tick's inputs. An object so the two clocks cannot be swapped. */
+export interface UptimeTick {
+  userId: string;
+  clusterId: string;
+  /** The rental clock as last written; the interval runs from here. */
+  sinceMs: number;
+  /** When this tick observed the rental. */
+  nowMs: number;
+  /** Ledger reference, e.g. "gpu:<cluster>:instance:<id>". */
+  ref: string;
+}
+
 /**
- * Debit consumed uptime, clamped at the remaining balance (a tick that
- * outlasts the balance bills exactly what was left, never overdrafts).
- * Returns the seconds actually billed — 0 when a concurrent debit took the
- * balance first or nothing was left.
+ * Claim one wall-clock window by advancing the rental clock.
+ *
+ * The guard is `billed_upto = sinceMs`: exactly one reconcile moves the clock
+ * out of a given window, so two racing ticks cannot both bill it. The balance
+ * guard alone could not do this — with a large balance, both ticks would pass
+ * it and charge the same interval twice.
  */
-export async function debitGpu(
+async function claimWindow(
   userId: string,
-  clusterId: string,
-  seconds: number,
-  ref: string,
-): Promise<number> {
-  if (!Number.isInteger(seconds) || seconds <= 0) return 0;
-  const balance = { kind: "pack", clusterId } as const;
-  const billed = Math.min(await ledgerBalance(userId, balance), seconds);
-  if (billed <= 0) return 0;
-  const { statements, guardIndex } = debitStatements(userId, balance, billed, "gpu_uptime", ref);
-  const res = await (await getDb()).batch(statements);
-  return (res[guardIndex]?.changes ?? 0) > 0 ? billed : 0;
+  sinceMs: number,
+  clockMs: number,
+): Promise<boolean> {
+  const res = await (await getDb()).run(
+    "UPDATE user_pods SET billed_upto = ?, updated_at = ? WHERE user_id = ? AND billed_upto = ?",
+    clockMs,
+    Date.now(),
+    userId,
+    sinceMs,
+  );
+  return res.changes > 0;
+}
+
+/**
+ * Bill one interval of rental uptime.
+ *
+ * Clamped at the remaining balance: a tick that outlasts the balance charges
+ * exactly what was left and never overdrafts. The clock only advances by what
+ * was actually charged, so a tick that billed nothing retries the same window
+ * rather than skipping it.
+ *
+ * The balance is read back after the guarded write instead of being derived by
+ * the caller: the caller cannot know whether a concurrent debit won the guard,
+ * and a shadow copy of the balance is what previously let a rental with no paid
+ * time survive a tick.
+ *
+ * Both the elapsed-seconds and the next-clock conversions happen here. The
+ * caller used to compute the first and this module the second, which is how the
+ * two drifted apart.
+ */
+export async function billUptime(tick: UptimeTick): Promise<UptimeBilling> {
+  const { userId, clusterId, sinceMs, nowMs, ref } = tick;
+  const balanceKind = { kind: "pack", clusterId } as const;
+  const elapsedSeconds = Math.max(0, Math.floor((nowMs - sinceMs) / 1000));
+  let billed = 0;
+  if (elapsedSeconds > 0) {
+    const room = Math.min(await ledgerBalance(userId, balanceKind), elapsedSeconds);
+    // Nothing to charge: leave the clock where it is so the next tick covers
+    // the same window. The caller destroys the rental on a zero balance.
+    if (room <= 0) {
+      return { billedSeconds: 0, clockMs: sinceMs, balanceSeconds: 0 };
+    }
+    // Claim the window before charging it. Losing the claim means another tick
+    // already moved the clock past this window, so there is nothing left here
+    // to charge — the balance guard alone could not stop two ticks from both
+    // clearing it and billing the same interval twice.
+    if (!(await claimWindow(userId, sinceMs, sinceMs + elapsedSeconds * 1000))) {
+      return {
+        billedSeconds: 0,
+        clockMs: sinceMs,
+        balanceSeconds: await ledgerBalance(userId, balanceKind),
+      };
+    }
+    const { statements, guardIndex } = debitStatements(userId, balanceKind, room, "gpu_uptime", ref);
+    const res = await (await getDb()).batch(statements);
+    if ((res[guardIndex]?.changes ?? 0) > 0) billed = room;
+  }
+  return {
+    billedSeconds: billed,
+    // The claim already advanced the clock; reporting the old value would make
+    // a caller write it back over the claim.
+    clockMs: elapsedSeconds > 0 ? sinceMs + elapsedSeconds * 1000 : sinceMs,
+    balanceSeconds: await ledgerBalance(userId, balanceKind),
+  };
 }
 
 // ---------------------------------------------------------------- user_pods --

@@ -4,16 +4,15 @@
  *
  * Rows are verbatim from ~/Projects/vast/vast.sh's "GPU recommendations
  * (256K KV)" table for the model it deploys (IQ3_S weights ~84 GB, 256K KV
- * adds ~20-40 GB). costHrUsd is vast.ai's typical rent estimate — kept for
- * the table's shape only: every quote (portal, My-GPU modal, purchase charge)
- * prices from the LIVE market through the selector in provision.ts, and a
- * missing live price is shown as unavailable instead of this estimate.
+ * adds ~20-40 GB). Every quote (portal, My-GPU modal, purchase charge) prices
+ * from the LIVE market through the selector in provision.ts, and a missing live
+ * price is shown as unavailable — there is no catalog estimate to fall back on.
  *
  * Pure module (no env, no fetch) so pricing and offer selection are unit-
  * testable; live offer search + rental live in ./provision.ts.
  */
 
-import { TIERS, secondsForBlock } from "@/lib/pricing";
+import { TIERS } from "@/lib/pricing";
 
 export interface GpuCluster {
   id: string;
@@ -22,8 +21,6 @@ export interface GpuCluster {
   gpuRamGb: number;
   vcpu: number;
   hostRamGb: number;
-  /** Typical vast.ai rent, USD/hour (vast.sh estimate). */
-  costHrUsd: number;
   /** Approx tok/s at 256K context (vast.sh estimate). */
   estTokS: number;
   /** vast.sh recommendation label. */
@@ -44,18 +41,18 @@ export const SELL_MARKUP = 1.2;
 export const DISK_GB = 200;
 
 export const CLUSTERS: readonly GpuCluster[] = [
-  { id: "rtx4090x4", gpuName: "RTX 4090", numGpus: 4, gpuRamGb: 24, vcpu: 16, hostRamGb: 64, costHrUsd: 1.6, estTokS: 8, note: "minimum" },
-  { id: "rtx4090x8", gpuName: "RTX 4090", numGpus: 8, gpuRamGb: 24, vcpu: 32, hostRamGb: 128, costHrUsd: 3.2, estTokS: 16, note: "optimal" },
-  { id: "rtx3090x4", gpuName: "RTX 3090", numGpus: 4, gpuRamGb: 24, vcpu: 16, hostRamGb: 64, costHrUsd: 1.2, estTokS: 6, note: "minimum (value)" },
-  { id: "rtx3090x8", gpuName: "RTX 3090", numGpus: 8, gpuRamGb: 24, vcpu: 32, hostRamGb: 128, costHrUsd: 2.4, estTokS: 12, note: "optimal" },
-  { id: "a100sxmx1", gpuName: "A100 SXM4", numGpus: 1, gpuRamGb: 80, vcpu: 16, hostRamGb: 128, costHrUsd: 1.8, estTokS: 14, note: "minimum" },
-  { id: "a100sxmx2", gpuName: "A100 SXM4", numGpus: 2, gpuRamGb: 80, vcpu: 32, hostRamGb: 256, costHrUsd: 3.6, estTokS: 28, note: "optimal" },
-  { id: "a100pcix2", gpuName: "A100 PCIe", numGpus: 2, gpuRamGb: 80, vcpu: 32, hostRamGb: 256, costHrUsd: 2.9, estTokS: 24, note: "balanced" },
-  { id: "h100sxmx1", gpuName: "H100 SXM", numGpus: 1, gpuRamGb: 80, vcpu: 16, hostRamGb: 128, costHrUsd: 2.5, estTokS: 22, note: "minimum (fastest single)" },
-  { id: "h100sxmx2", gpuName: "H100 SXM", numGpus: 2, gpuRamGb: 80, vcpu: 32, hostRamGb: 256, costHrUsd: 5.0, estTokS: 44, note: "optimal" },
-  { id: "rtx6000adax2", gpuName: "RTX 6000 Ada", numGpus: 2, gpuRamGb: 48, vcpu: 16, hostRamGb: 128, costHrUsd: 2.2, estTokS: 18, note: "balanced" },
-  { id: "rtx6000adax4", gpuName: "RTX 6000 Ada", numGpus: 4, gpuRamGb: 48, vcpu: 32, hostRamGb: 256, costHrUsd: 4.4, estTokS: 36, note: "optimal" },
-  { id: "rtxa6000x4", gpuName: "RTX A6000", numGpus: 4, gpuRamGb: 48, vcpu: 32, hostRamGb: 256, costHrUsd: 3.2, estTokS: 28, note: "value-optimal" },
+  { id: "rtx4090x4", gpuName: "RTX 4090", numGpus: 4, gpuRamGb: 24, vcpu: 16, hostRamGb: 64, estTokS: 8, note: "minimum" },
+  { id: "rtx4090x8", gpuName: "RTX 4090", numGpus: 8, gpuRamGb: 24, vcpu: 32, hostRamGb: 128, estTokS: 16, note: "optimal" },
+  { id: "rtx3090x4", gpuName: "RTX 3090", numGpus: 4, gpuRamGb: 24, vcpu: 16, hostRamGb: 64, estTokS: 6, note: "minimum (value)" },
+  { id: "rtx3090x8", gpuName: "RTX 3090", numGpus: 8, gpuRamGb: 24, vcpu: 32, hostRamGb: 128, estTokS: 12, note: "optimal" },
+  { id: "a100sxmx1", gpuName: "A100 SXM4", numGpus: 1, gpuRamGb: 80, vcpu: 16, hostRamGb: 128, estTokS: 14, note: "minimum" },
+  { id: "a100sxmx2", gpuName: "A100 SXM4", numGpus: 2, gpuRamGb: 80, vcpu: 32, hostRamGb: 256, estTokS: 28, note: "optimal" },
+  { id: "a100pcix2", gpuName: "A100 PCIe", numGpus: 2, gpuRamGb: 80, vcpu: 32, hostRamGb: 256, estTokS: 24, note: "balanced" },
+  { id: "h100sxmx1", gpuName: "H100 SXM", numGpus: 1, gpuRamGb: 80, vcpu: 16, hostRamGb: 128, estTokS: 22, note: "minimum (fastest single)" },
+  { id: "h100sxmx2", gpuName: "H100 SXM", numGpus: 2, gpuRamGb: 80, vcpu: 32, hostRamGb: 256, estTokS: 44, note: "optimal" },
+  { id: "rtx6000adax2", gpuName: "RTX 6000 Ada", numGpus: 2, gpuRamGb: 48, vcpu: 16, hostRamGb: 128, estTokS: 18, note: "balanced" },
+  { id: "rtx6000adax4", gpuName: "RTX 6000 Ada", numGpus: 4, gpuRamGb: 48, vcpu: 32, hostRamGb: 256, estTokS: 36, note: "optimal" },
+  { id: "rtxa6000x4", gpuName: "RTX A6000", numGpus: 4, gpuRamGb: 48, vcpu: 32, hostRamGb: 256, estTokS: 28, note: "value-optimal" },
 ];
 
 export const MODELS: readonly GpuModel[] = [
@@ -68,10 +65,6 @@ export const MODELS: readonly GpuModel[] = [
 
 export function clusterById(id: string): GpuCluster | undefined {
   return CLUSTERS.find((c) => c.id === id);
-}
-
-export function modelById(id: string): GpuModel | undefined {
-  return MODELS.find((m) => m.id === id);
 }
 
 /** A model's captured run parameters, as far as VRAM sizing cares. */
@@ -194,11 +187,6 @@ export function quoteFromRate(
   };
 }
 
-/** Seconds of dedicated instance time in a pack. */
-export function packSeconds(hours: number): number {
-  return secondsForBlock(hours);
-}
-
 export interface VastOffer {
   id: number;
   rentable?: boolean;
@@ -207,6 +195,59 @@ export interface VastOffer {
   dphTotal?: number | null;
   /** Legacy field vast no longer returns; kept for response-shape tolerance only. */
   priceDolhr?: number | null;
+}
+
+/** The row a screen renders for one cluster: identity, hardware, price. */
+export interface ClusterView {
+  id: string;
+  gpuName: string;
+  numGpus: number;
+  /**
+   * Total GB across every GPU in the cluster. Named for the unit so a render
+   * cannot multiply by the GPU count a second time.
+   */
+  vramGb: number;
+  vcpu: number;
+  hostRamGb: number;
+  estTokS: number;
+  note: string;
+  /** Whole USD cents per hour, or null when the live market holds no price. */
+  rateCents: number | null;
+  /** Pack prices at that rate, in whole cents, or null alongside a null rate. */
+  packs: PackQuote[] | null;
+  /**
+   * Can this cluster be rented right now? Independent of price: a rentable but
+   * unpriced offer can still be started from a paid balance.
+   */
+  rentable: boolean;
+}
+
+/**
+ * Project a catalog cluster and its quote into the one row both surfaces
+ * render: the portal's cluster table and the My-GPU modal.
+ *
+ * Two routes used to hand-project these numbers under different field names,
+ * and disagreed about whether the memory field was a per-GPU figure or a
+ * total. Each screen multiplied again, so the modal showed `numGpus` times the
+ * true memory. One projection, with the unit in the name.
+ *
+ * Pure and DB-free so a client module can import it without pulling the
+ * database into the browser bundle.
+ */
+export function clusterView(cluster: GpuCluster, quote: ClusterQuote): ClusterView {
+  return {
+    id: cluster.id,
+    gpuName: cluster.gpuName,
+    numGpus: cluster.numGpus,
+    vramGb: cluster.gpuRamGb * cluster.numGpus,
+    vcpu: cluster.vcpu,
+    hostRamGb: cluster.hostRamGb,
+    estTokS: cluster.estTokS,
+    note: cluster.note,
+    rateCents: quote.rateCents,
+    packs: quote.packs,
+    rentable: quote.rentable,
+  };
 }
 
 /**

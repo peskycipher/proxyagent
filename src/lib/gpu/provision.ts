@@ -26,7 +26,7 @@ import {
   type ClusterQuote,
   type VastOffer,
 } from "./catalog";
-import { ONSTARTUP_SCRIPT } from "./onstartup-script";
+import { launchScript } from "./launch";
 
 const API_BASE = "https://console.vast.ai/api/v0";
 const TEMPLATE_IMAGE = "vastai/llama-cpp";
@@ -203,15 +203,15 @@ export async function createInstance(
   // failure or no rentable offer still throws — no start is possible.
   const best = (await selectLiveOffer(clusterId)) ?? (await selectRentableOffer(clusterId));
   if (!best) throw new VastProvisionError(`no rentable offers for ${clusterId}`, 404);
-  const perModel = opts?.hfRepo
-    ? `export HF_REPO=${JSON.stringify(opts.hfRepo)} MODEL_NAME=${JSON.stringify(opts.modelName ?? opts.hfRepo)} MODEL_FILES=${JSON.stringify((opts.modelFiles ?? []).join(" "))}\n`
-    : "";
-  // RENTAL_CONTEXT must be exported before ONSTARTUP_SCRIPT runs, or Strata
-  // sizes the window from the script's own fallback instead of the model row.
-  const perContext =
-    opts?.contextTokens && opts.contextTokens > 0
-      ? `export RENTAL_CONTEXT=${JSON.stringify(String(Math.floor(opts.contextTokens)))}\n`
-      : "";
+  // The shell is built by its own module, which owns export ordering and the
+  // served alias. This function keeps offer selection and the provider call.
+  const onstart = launchScript({
+    apiKey,
+    servedName: opts?.modelName ?? opts?.hfRepo ?? "",
+    hfRepo: opts?.hfRepo ?? null,
+    modelFiles: opts?.modelFiles ?? [],
+    contextTokens: opts?.contextTokens ?? null,
+  });
   const res = (await vast(`/asks/${best.id}/`, "PUT", {
     client_id: "me",
     image: TEMPLATE_IMAGE,
@@ -220,7 +220,7 @@ export async function createInstance(
     disk: DISK_GB * 1.0,
     label: `proxyagent-${userId.slice(0, 24)}`,
     extra: null,
-    onstart: `export API_KEY=${JSON.stringify(apiKey)}\n${perModel}${perContext}${ONSTARTUP_SCRIPT}\n`,
+    onstart,
     image_login: null,
     python_utf8: false,
     lang_utf8: false,

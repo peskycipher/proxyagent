@@ -68,7 +68,7 @@ sleep 1
 
 # Per-model values are exported by the provisioner (provision.ts) from the
 # offered_models row; the defaults are the original DavidAU deployment.
-SERVED_NAME="\${MODEL_NAME:-Qwen3.8-Flash-Next Abliterated Uncensored Turbo Brilliance}"
+export SERVED_NAME="\${MODEL_NAME:-Qwen3.8-Flash-Next Abliterated Uncensored Turbo Brilliance}"
 BASE="\${HF_REPO:+https://huggingface.co/\$HF_REPO/resolve/main}"
 BASE="\${BASE:-https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF/resolve/main}"
 mkdir -p /workspace/gguf /opt
@@ -109,7 +109,10 @@ python3 - <<'PY'
 import json
 import os
 from pathlib import Path
-name = "Qwen3.8-Flash-Next Abliterated Uncensored Turbo Brilliance"
+# The alias must match what the chat proxy sends as the model name: the launch
+# exports MODEL_NAME from the offered model, so an admin-added model answers to
+# its own name instead of the built-in one.
+name = os.environ.get("SERVED_NAME") or "Qwen3.8-Flash-Next Abliterated Uncensored Turbo Brilliance"
 paths = list(Path("/opt/Strata").glob("strata-iq3_s.json"))
 paths += list(Path("/workspace/Strata-data/config").glob("strata-iq3_s.json"))
 if not paths:

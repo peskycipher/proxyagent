@@ -49,14 +49,20 @@ describe("gpu store billing", () => {
     vi.resetModules();
   });
 
-  it("debits uptime clamped at the balance, with an audit ledger row", async () => {
+  it("bills uptime clamped at the balance, returning the balance after", async () => {
     const m = await fresh();
     const uid = await m.createUser("a@example.com", "password123");
     await m.creditGpu(uid, CLUSTER, 100, "pur-1");
-    expect(await m.debitGpu(uid, CLUSTER, 30, "gpu:test:instance:1")).toBe(30);
-    expect(await m.gpuBalance(uid, CLUSTER)).toBe(70);
+    // The tick claims a rental window, so a rental row must exist.
+    await m.putPodRow(uid, { cluster_id: CLUSTER, instance_id: 1, state: "running", billed_upto: 1_000 });
+    const first = await m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 1_000 + 30_000, ref: "gpu:test:instance:1" });
+    expect(first.billedSeconds).toBe(30);
+    expect(first.balanceSeconds).toBe(70);
+    expect(first.clockMs).toBe(1_000 + 30 * 1000);
     // A tick longer than the balance bills exactly what was left.
-    expect(await m.debitGpu(uid, CLUSTER, 500, "gpu:test:instance:1")).toBe(70);
+    const second = await m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: first.clockMs, nowMs: first.clockMs + 500_000, ref: "gpu:test:instance:1" });
+    expect(second.billedSeconds).toBe(70);
+    expect(second.balanceSeconds).toBe(0);
     expect(await m.gpuBalance(uid, CLUSTER)).toBe(0);
     const txns = await m.db.all<{ delta_seconds: number; reason: string }>(
       "SELECT delta_seconds, reason FROM credit_txns WHERE user_id = ? ORDER BY created_at",
@@ -66,15 +72,52 @@ describe("gpu store billing", () => {
     expect(txns.map((t) => t.reason)).toEqual(["gpu_purchase", "gpu_uptime", "gpu_uptime"]);
   });
 
-  it("returns 0 when a concurrent debit already took the balance (guarded write)", async () => {
+  it("bills a contested window once, and reports the real balance after", async () => {
+    // Two ticks read the same balance and both try to charge the same window.
+    // The guarded UPDATE lets exactly one win; the loser must report zero
+    // billed with the true remaining balance, never a stale copy of its own.
     const m = await fresh();
     const uid = await m.createUser("b@example.com", "password123");
     await m.creditGpu(uid, CLUSTER, 50, "pur-1");
-    // First debit wins the whole balance; the second's guarded UPDATE no-ops
-    // instead of driving the balance negative (CHECK would throw).
-    expect(await m.debitGpu(uid, CLUSTER, 50, "gpu:test:instance:1")).toBe(50);
-    expect(await m.debitGpu(uid, CLUSTER, 50, "gpu:test:instance:1")).toBe(0);
-    expect(await m.gpuBalance(uid, CLUSTER)).toBe(0);
+    await m.putPodRow(uid, { cluster_id: CLUSTER, instance_id: 1, state: "running", billed_upto: 1_000 });
+
+    const [first, second] = await Promise.all([
+      m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 51_000, ref: "gpu:test:instance:1" }),
+      m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 51_000, ref: "gpu:test:instance:1" }),
+    ]);
+
+    expect(first.billedSeconds + second.billedSeconds).toBe(50);
+    expect((await m.gpuBalance(uid, CLUSTER))).toBe(0);
+    for (const r of [first, second]) {
+      // Whatever each one claims to have billed, the balance it hands its
+      // caller is the database's answer.
+      expect(r.balanceSeconds).toBe(0);
+    }
+  });
+
+  it("bills one window once even when the balance could cover it twice", async () => {
+    // The balance guard alone passes for both ticks here, so only the window
+    // claim can stop a double charge. This is the case the guard could not see.
+    const m = await fresh();
+    const uid = await m.createUser("b2@example.com", "password123");
+    await m.creditGpu(uid, CLUSTER, 10_000, "pur-1");
+    await m.putPodRow(uid, { cluster_id: CLUSTER, instance_id: 1, state: "running", billed_upto: 1_000 });
+
+    const tick = () =>
+      m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 1_000, nowMs: 51_000, ref: "gpu:test:instance:1" });
+    const [first, second] = await Promise.all([tick(), tick()]);
+
+    // One 50 s window, charged once, however much balance was available.
+    expect(first.billedSeconds + second.billedSeconds).toBe(50);
+    expect(await m.gpuBalance(uid, CLUSTER)).toBe(9_950);
+  });
+
+  it("charges nothing and holds the clock when there is no balance", async () => {
+    const m = await fresh();
+    const uid = await m.createUser("c2@example.com", "password123");
+    await m.putPodRow(uid, { cluster_id: CLUSTER, instance_id: 1, state: "running", billed_upto: 7_000 });
+    const idle = await m.billUptime({ userId: uid, clusterId: CLUSTER, sinceMs: 7_000, nowMs: 7_000 + 30_000, ref: "gpu:test:instance:1" });
+    expect(idle).toEqual({ billedSeconds: 0, clockMs: 7_000, balanceSeconds: 0 });
   });
 });
 

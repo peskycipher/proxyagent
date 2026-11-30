@@ -1,5 +1,6 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { ensurePodUp, ensureLlamaHealthy, touchPodActivity, beginPodStream, renewPodStream, endPodStream } from "@/lib/pod";
+import { ensurePodUp, ensureLlamaHealthy } from "@/lib/pod";
+import { podControl } from "@/lib/pod/control";
 import { llamaBase } from "@/lib/vast";
 import { hasSharedLifecycle } from "@/lib/provider";
 import { track } from "@/lib/telemetry";
@@ -80,16 +81,21 @@ export async function modelChat(
   });
 }
 
-/** Activity/idle-stop plumbing: meaningful only when there is a pod to stop. */
+/**
+ * Activity and stream leases. Meaningful only when there is a pod to stop, so
+ * the provider gate lives here, once, rather than being re-tested by a wrapper
+ * per call. Every call is fire-and-forget: the controller swallows its own
+ * errors, and a control-plane hiccup must never fail a chat request.
+ */
 export function touchModelActivity(): void {
-  if (hasSharedLifecycle()) touchPodActivity();
+  if (hasSharedLifecycle()) void podControl().touchActivity();
 }
 export function beginModelStream(userId: string): void {
-  if (hasSharedLifecycle()) beginPodStream(userId);
+  if (hasSharedLifecycle()) void podControl().beginStream(userId);
 }
 export function renewModelStream(userId: string): void {
-  if (hasSharedLifecycle()) renewPodStream(userId);
+  if (hasSharedLifecycle()) void podControl().renewStream(userId);
 }
 export function endModelStream(userId: string): void {
-  if (hasSharedLifecycle()) endPodStream(userId);
+  if (hasSharedLifecycle()) void podControl().endStream(userId);
 }

@@ -68,7 +68,12 @@ function localDriver(db: SqliteDb): Db {
 
 type BetterSqlite3Ctor = new (file: string, options?: unknown) => SqliteDb;
 
-function openLocalDb(): SqliteDb {
+/**
+ * Bring a local database up to the declaration, through the same executor the
+ * D1 driver uses. The driver is synchronous, so the executor resolves as it
+ * runs rather than deferring work past the return.
+ */
+async function openLocalDb(): Promise<SqliteDb> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const Database = require("better-sqlite3") as BetterSqlite3Ctor;
   const path = require("node:path") as typeof import("node:path");
@@ -78,26 +83,14 @@ function openLocalDb(): SqliteDb {
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
-  // Same list, same tolerance as the D1 path. The driver is synchronous, so it
-  // runs the shared list itself rather than awaiting an async loop that would
-  // finish after this function returned and left the tables missing.
-  for (const sql of declarationStatements()) {
-    try {
-      db.exec(sql);
-    } catch (e) {
-      if (!isAlreadyApplied(e)) reportFailed(sql, e);
-    }
-  }
-  // Same check as the D1 path, logged rather than thrown: a failed verification
-  // used to escape here and kill the process's first query.
-  try {
-    const tables = (
-      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
-    ).map((r) => r.name);
-    reportMissingTables(tables);
-  } catch (e) {
-    console.error("schema mismatch check failed", { error: (e as Error).message });
-  }
+  await applyDeclaration(async (sql) => {
+    db.exec(sql);
+  });
+  await verifyDeclaredTables(async () =>
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
+      (r) => r.name,
+    ),
+  );
   return db;
 }
 
@@ -194,18 +187,6 @@ export const DECLARED_TABLES = [
 ] as const;
 
 /**
- * Apply one statement list in order, tolerating only "already applied".
- *
- * Sequential, never `Promise.all`: dependent DDL (create a table, then add a
- * column to it) has no order guarantee across separate requests. Not one batch
- * either: `ALTER TABLE ADD COLUMN` has no `IF NOT EXISTS` form, and a
- * duplicate-column error aborts an entire D1 batch, so tolerance has to be per
- * statement. See docs/research/sql-portability.md §4.
- *
- * Both drivers call this. They used to carry their own copy, which drifted:
- * the D1 copy guarded its verification call and the local copy did not, so a
- * failed check killed the local process's first query instead of logging.
- */
 /** "Already applied", the only failure a boot may ignore. */
 function isAlreadyApplied(e: unknown): boolean {
   const message = e instanceof Error ? e.message : String(e);
@@ -220,13 +201,26 @@ function reportFailed(sql: string, e: unknown): void {
 /**
  * Every statement a boot must run, in order: the declaration, then the ordered
  * changes. One list, so the two drivers cannot disagree about what "up to
- * date" means. Drivers supply the execution because one is synchronous.
+ * date" means.
  */
 export function declarationStatements(): string[] {
   return [...sqlStatements(SCHEMA), ...MIGRATIONS];
 }
 
-/** Apply the declaration through an async executor (the D1 driver). */
+/**
+ * Apply the declaration in order, tolerating only "already applied".
+ *
+ * Sequential, never `Promise.all`: dependent DDL (create a table, then add a
+ * column to it) has no order guarantee across separate requests. Not one batch
+ * either: `ALTER TABLE ADD COLUMN` has no `IF NOT EXISTS` form, and a
+ * duplicate-column error aborts an entire D1 batch, so tolerance has to be per
+ * statement. See docs/research/sql-portability.md §4.
+ *
+ * Both drivers call this with their own executor. They used to carry a copy
+ * each, and the copies drifted: the D1 one guarded its verification call and
+ * the local one did not, so a failed check killed the local process's first
+ * query instead of logging.
+ */
 async function applyDeclaration(run: (sql: string) => Promise<unknown>): Promise<void> {
   for (const sql of declarationStatements()) {
     try {
@@ -328,7 +322,7 @@ async function getD1(): Promise<D1Like | null> {
 // Public API
 // ---------------------------------------------------------------------------
 
-let localDb: SqliteDb | null = null;
+let localDb: Promise<SqliteDb> | null = null;
 
 /** Returns the DB driver for the current runtime: D1 in Workers, SQLite locally. */
 export async function getDb(): Promise<Db> {
@@ -337,8 +331,12 @@ export async function getDb(): Promise<Db> {
     await ensureD1Schema(d1);
     return d1Driver(d1);
   }
-  if (!localDb) localDb = openLocalDb();
-  return localDriver(localDb);
+  localDb ??= openLocalDb().catch((e) => {
+    // A failed open must not poison the memo: the next request retries.
+    localDb = null;
+    throw e;
+  });
+  return localDriver(await localDb);
 }
 
 export const SCHEMA = `

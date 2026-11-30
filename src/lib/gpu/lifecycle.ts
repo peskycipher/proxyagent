@@ -18,14 +18,8 @@
 
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
-import { clusterById, MODELS } from "./catalog";
-import {
-  createInstance,
-  destroyInstance,
-  getInstance,
-  instanceHealthy,
-} from "./provision";
-import { offeredModel } from "@/lib/offered-models";
+import { clusterById } from "./catalog";
+import { liveRentalPort, type RentalPort } from "./rental";
 import {
   debitGpu,
   acquireStartLease,
@@ -60,6 +54,7 @@ export async function startGpuPod(
   userId: string,
   clusterId: string,
   modelId?: string,
+  port: RentalPort = liveRentalPort(),
 ): Promise<GpuStatus> {
   if (!clusterById(clusterId)) throw new GpuStartError(`Unknown cluster: ${clusterId}`);
   const row = await getPodRow(userId);
@@ -82,20 +77,21 @@ export async function startGpuPod(
     const rowNow = await getPodRow(userId);
     if (rowNow && rowNow.state !== "off") {
       if (rowNow.cluster_id === clusterId) return rentalStatus(userId, rowNow);
-      await destroyQuietly(userId, rowNow, "cluster-switch");
+      await destroyQuietly(userId, rowNow, "cluster-switch", port);
     }
 
     const apiKey = crypto.randomUUID().replaceAll('-', "");
     // The served model is the one the user picked (falls back to a cluster
     // match, then the built-in): an admin-added model deploys its own HF
     // repo and serves its own name.
-    const model = modelId ? await offeredModel(modelId) : (await listOfferedModelsForCluster(clusterId))?.[0];
+    const cluster = clusterById(clusterId);
+    const model = cluster ? await port.modelFor(cluster, modelId) : null;
     let instanceId: number;
     try {
-      instanceId = await createInstance(clusterId, apiKey, userId, {
+      instanceId = await port.create(clusterId, apiKey, userId, {
         hfRepo: model?.hfRepo ?? null,
         modelName: model?.name ?? null,
-        modelFiles: model?.hfRepo ? await weightFiles(model.hfRepo) : [],
+        modelFiles: model?.hfRepo ? await port.weightFiles(model.hfRepo) : [],
       });
     } catch (e) {
       logger.error("gpu start: createInstance failed", { userId, clusterId, error: (e as Error).message });
@@ -134,17 +130,20 @@ export async function startGpuPod(
  * poll): reads vast ground truth, bills uptime, enforces idle and
  * zero-balance destroy. Returns the post-reconcile status.
  */
-export async function reconcileGpuPod(userId: string): Promise<GpuStatus> {
+export async function reconcileGpuPod(
+  userId: string,
+  port: RentalPort = liveRentalPort(),
+): Promise<GpuStatus> {
   const row = await getPodRow(userId);
   if (!row || row.state === "off" || row.instance_id == null) return rentalStatus(userId, row);
 
   let info;
   try {
-    info = await getInstance(row.instance_id);
+    info = await port.inspect(row.instance_id);
   } catch (e) {
     // Control-plane blip: a healthy endpoint is ground truth that the box
     // lives (same fallback philosophy as the shared PodController).
-    if (row.state === "running" && row.endpoint && row.api_key && (await instanceHealthy(row.endpoint, row.api_key))) {
+    if (row.state === "running" && row.endpoint && row.api_key && (await port.healthy(row.endpoint, row.api_key))) {
       return rentalStatus(userId, row);
     }
     logger.error("gpu reconcile: getInstance failed", { userId, error: (e as Error).message });
@@ -175,11 +174,11 @@ export async function reconcileGpuPod(userId: string): Promise<GpuStatus> {
       await putPodRow(userId, { billed_upto: upto + billed * 1000 });
     }
     if (balance <= 0) {
-      await destroyQuietly(userId, { ...row, ...patch }, "balance_exhausted");
+      await destroyQuietly(userId, { ...row, ...patch }, "balance_exhausted", port);
       return rentalStatus(userId, await getPodRow(userId));
     }
     if (row.last_activity_at && now - row.last_activity_at > gpuIdleTimeoutMs()) {
-      await destroyQuietly(userId, { ...row, ...patch }, "idle");
+      await destroyQuietly(userId, { ...row, ...patch }, "idle", port);
       return rentalStatus(userId, await getPodRow(userId));
     }
     return rentalStatus(userId, await getPodRow(userId));
@@ -196,14 +195,17 @@ export async function reconcileGpuPod(userId: string): Promise<GpuStatus> {
   // fully so the next start rents a fresh offer instead of reviving a
   // half-dead contract.
   logger.info("gpu reconcile: instance not recoverable, destroying", { userId, curState: info.curState });
-  await destroyQuietly(userId, row, `state_${info.curState}`);
+  await destroyQuietly(userId, row, `state_${info.curState}`, port);
   return rentalStatus(userId, await getPodRow(userId));
 }
 
 /** Destroy now (user pressed the button). */
-export async function stopGpuPod(userId: string): Promise<GpuStatus> {
+export async function stopGpuPod(
+  userId: string,
+  port: RentalPort = liveRentalPort(),
+): Promise<GpuStatus> {
   const row = await getPodRow(userId);
-  if (row && row.state !== "off") await destroyQuietly(userId, row, "user_stop");
+  if (row && row.state !== "off") await destroyQuietly(userId, row, "user_stop", port);
   return rentalStatus(userId, await getPodRow(userId));
 }
 
@@ -225,35 +227,23 @@ export interface DedicatedTarget {
  * trusted as-is (no vast round-trip per message); a dead box that reconcile
  * hasn't caught yet surfaces as a stream error, and the next tick heals it.
  */
-export async function dedicatedTarget(userId: string): Promise<DedicatedTarget | null> {
+export async function dedicatedTarget(
+  userId: string,
+  port: RentalPort = liveRentalPort(),
+): Promise<DedicatedTarget | null> {
   const row = await getPodRow(userId);
   if (!row || row.state !== "running" || !row.endpoint || !row.api_key) return null;
   const balanceSeconds = await gpuBalance(userId, row.cluster_id);
   if (balanceSeconds < 1) return null;
   // The alias must match what the onstart script told Strata to serve —
   // the model recorded at start, or the built-in when the row predates it.
-  const model = row.model_id ? await offeredModel(row.model_id) : null;
   return {
     base: `http://${row.endpoint}`,
     apiKey: row.api_key,
-    model: model?.name ?? MODELS[0].name,
+    model: await port.servedName(row.model_id),
     balanceSeconds,
     clusterId: row.cluster_id,
   };
-}
-
-/** The offered models rentable on this cluster (the built-in if none added). */
-async function listOfferedModelsForCluster(clusterId: string) {
-  const { listOfferedModels } = await import("@/lib/offered-models");
-  const all = await listOfferedModels();
-  const mine = all.filter((m) => m.clusterIds.includes(clusterId));
-  return mine.length ? mine : null;
-}
-
-/** GGUF filenames of a repo's recommended quant (for the onstart download). */
-async function weightFiles(hfRepo: string): Promise<string[]> {
-  const { weightFilesForRepo } = await import("./provision");
-  return weightFilesForRepo(hfRepo).catch(() => []); // no weights = default script
 }
 
 /** Rental underway (starting or running): presence/heartbeat owner shifts to the GPU. */
@@ -268,10 +258,15 @@ export async function gpuBalanceForUser(userId: string): Promise<number> {
   return row ? gpuBalance(userId, row.cluster_id) : 0;
 }
 
-async function destroyQuietly(userId: string, row: GpuPodRow, reason: string): Promise<void> {
+async function destroyQuietly(
+  userId: string,
+  row: GpuPodRow,
+  reason: string,
+  port: RentalPort = liveRentalPort(),
+): Promise<void> {
   if (row.instance_id != null) {
     try {
-      await destroyInstance(row.instance_id);
+      await port.destroy(row.instance_id);
     } catch (e) {
       // Already gone (404/400 from a previous teardown) is success.
       logger.error(`gpu destroy (${reason}) failed`, { userId, error: (e as Error).message });

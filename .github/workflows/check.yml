@@ -19,6 +19,12 @@ jobs:
 
       - run: npm ci
 
+      # `next-env.d.ts` and the SVG module declarations are generated, not
+      # committed, so a fresh checkout cannot typecheck without them. typegen
+      # is the cheap form: route types only, no full build.
+      - name: Generate Next types
+        run: npx next typegen
+
       # The repo had 300+ tests and a strict compiler with nothing invoking
       # either. Typecheck first: it is seconds, and it catches dead code and
       # broken contracts before the suite spends minutes.

@@ -57,25 +57,54 @@ export async function creditGpu(
   await ledgerCredit(userId, { kind: "pack", clusterId }, seconds, "gpu_purchase", `gpu:${clusterId}:${ref}`);
 }
 
+/** What one uptime tick did, and the state it left behind. */
+export interface UptimeBilling {
+  /** Seconds actually charged. Zero when nothing was owed or the guard lost. */
+  billedSeconds: number;
+  /** Where the rental clock now stands. */
+  clockMs: number;
+  /** Pack balance AFTER the charge, read back from the database. */
+  balanceSeconds: number;
+}
+
 /**
- * Debit consumed uptime, clamped at the remaining balance (a tick that
- * outlasts the balance bills exactly what was left, never overdrafts).
- * Returns the seconds actually billed — 0 when a concurrent debit took the
- * balance first or nothing was left.
+ * Bill one interval of rental uptime.
+ *
+ * Clamped at the remaining balance: a tick that outlasts the balance charges
+ * exactly what was left and never overdrafts. The clock only advances by what
+ * was actually charged, so a tick that billed nothing leaves the next tick to
+ * retry the same window rather than skipping it.
+ *
+ * The balance is read back after the guarded write instead of being derived
+ * by the caller: the caller cannot know whether a concurrent debit won the
+ * guard, and a shadow copy of the balance is what previously let a rental with
+ * no paid time survive a tick.
  */
-export async function debitGpu(
+export async function billUptime(
   userId: string,
   clusterId: string,
-  seconds: number,
+  elapsedSeconds: number,
+  sinceMs: number,
   ref: string,
-): Promise<number> {
-  if (!Number.isInteger(seconds) || seconds <= 0) return 0;
-  const balance = { kind: "pack", clusterId } as const;
-  const billed = Math.min(await ledgerBalance(userId, balance), seconds);
-  if (billed <= 0) return 0;
-  const { statements, guardIndex } = debitStatements(userId, balance, billed, "gpu_uptime", ref);
-  const res = await (await getDb()).batch(statements);
-  return (res[guardIndex]?.changes ?? 0) > 0 ? billed : 0;
+): Promise<UptimeBilling> {
+  const balanceKind = { kind: "pack", clusterId } as const;
+  const billable = Number.isInteger(elapsedSeconds) && elapsedSeconds > 0;
+  let billed = 0;
+  if (billable) {
+    const room = Math.min(await ledgerBalance(userId, balanceKind), elapsedSeconds);
+    if (room > 0) {
+      const { statements, guardIndex } = debitStatements(userId, balanceKind, room, "gpu_uptime", ref);
+      const res = await (await getDb()).batch(statements);
+      // Losing the guard means another writer took the balance first; this tick
+      // charged nothing, and the read-back below reports the real remainder.
+      if ((res[guardIndex]?.changes ?? 0) > 0) billed = room;
+    }
+  }
+  return {
+    billedSeconds: billed,
+    clockMs: sinceMs + billed * 1000,
+    balanceSeconds: await ledgerBalance(userId, balanceKind),
+  };
 }
 
 // ---------------------------------------------------------------- user_pods --

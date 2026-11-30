@@ -21,7 +21,7 @@ import { track } from "@/lib/telemetry";
 import { clusterById } from "./catalog";
 import { liveRentalPort, type RentalPort } from "./rental";
 import {
-  debitGpu,
+  billUptime,
   acquireStartLease,
   releaseStartLease,
   getPodRow,
@@ -169,14 +169,21 @@ export async function reconcileGpuPod(
     // what the pack pays for.
     const upto = row.billed_upto ?? now;
     const elapsed = Math.max(0, Math.floor((now - upto) / 1000));
-    let balance = await gpuBalance(userId, row.cluster_id);
-    if (elapsed > 0 && balance > 0) {
-      const billed = await debitGpu(userId, row.cluster_id, elapsed, `gpu:${row.cluster_id}:instance:${row.instance_id}`);
-      balance -= billed;
-      // billed is seconds; the clock is epoch ms — convert before adding.
-      await putPodRow(userId, { billed_upto: upto + billed * 1000 });
+    // One call owns the clamp, the guard, the ms↔s conversion, and the balance
+    // after the charge. Nothing here subtracts: the previous version kept its
+    // own copy and decided destruction from it, so a lost guard race left a
+    // rental alive on a balance nobody had.
+    const billing = await billUptime(
+      userId,
+      row.cluster_id,
+      elapsed,
+      upto,
+      `gpu:${row.cluster_id}:instance:${row.instance_id}`,
+    );
+    if (billing.billedSeconds > 0) {
+      await putPodRow(userId, { billed_upto: billing.clockMs });
     }
-    if (balance <= 0) {
+    if (billing.balanceSeconds <= 0) {
       await destroyQuietly(userId, { ...row, ...patch }, "balance_exhausted", port);
       return rentalStatus(userId, await getPodRow(userId));
     }

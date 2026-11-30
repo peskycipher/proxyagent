@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { generateKeyPairSync, createSign } from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
@@ -10,7 +10,6 @@ async function fresh() {
   fs.mkdirSync(path.dirname(TMP), { recursive: true });
   if (fs.existsSync(TMP)) fs.rmSync(TMP);
   process.env.APP_DB_PATH = TMP;
-  const db = await import("@/lib/db");
   const users = await import("@/lib/users");
   const purchases = await import("@/lib/purchases");
   const credits = await import("@/lib/credits");

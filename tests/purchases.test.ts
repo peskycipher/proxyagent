@@ -50,7 +50,7 @@ describe("purchases", () => {
     const { createUser, createPurchase } = await fresh();
     const uid = await createUser("u1@example.com", "password123");
     const p = await createPurchase(uid, 24, "btc");
-    expect(p.amount_usd_cents).toBe(3625);
+    expect(p.amount_usd_cents).toBe(14501);
     expect(p.seconds).toBe(86400);
     expect(p.status).toBe("pending");
   });
@@ -67,9 +67,9 @@ describe("purchases", () => {
     const { createUser, createPurchase, confirmPurchase, balanceSeconds, txnsFor } = await fresh();
     const uid = await createUser("u2@example.com", "password123");
     const p = await createPurchase(uid, 12, "btc");
-    const first = await confirmPurchase(p.id, "uuid-1", 1908);
+    const first = await confirmPurchase(p.id, "uuid-1", 7632);
     expect(first!.credited).toBe(true);
-    const second = await confirmPurchase(p.id, "uuid-2", 1908);
+    const second = await confirmPurchase(p.id, "uuid-2", 7632);
     expect(second!.credited).toBe(false); // already confirmed
     expect(await balanceSeconds(uid)).toBe(43200);
     expect((await txnsFor(uid)).length).toBe(1);

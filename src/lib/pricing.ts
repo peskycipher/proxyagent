@@ -1,7 +1,29 @@
-// Pricing for prepaid time-credit blocks.
-// Base rate = 3x the Runpod pod cost ($0.53/h), i.e. $1.59/h.
+// Pricing for prepaid time-credit blocks, derived from the Modal serving cost.
+//
+// Measured basis (2026-11-30):
+// - `modal billing rates`: Nvidia H200 = $4.54/hour.
+// - `modal function info qwen38-flash-next/serve`: GPU(s) = H200 x 1, min 0 /
+//   max 1 container, scaledown window 600 s. Only one user streams at a time
+//   (the per-account chat lock), so one H200 is the whole marginal cost.
+// - Target margin: 40% on top of cost, i.e. price = cost * 1.4.
+//
+// $4.54 * 1.4 = $6.356/hour, sold at $6.36.
+//
+// Modal bills GPU uptime, including the 600 s scaledown tail; the app bills
+// generation seconds. A credit hour therefore covers a GPU hour only while
+// sessions stay dense enough that the container does not idle-scale between
+// them (>= ~6 min of billed generation per container start). Sparse traffic
+// costs more than the rate, densely packed traffic costs less.
 
-export const PRICE_PER_HOUR_USD = 1.59;
+/** Modal list price for the serving GPU, USD/hour. */
+export const MODAL_GPU_COST_USD_PER_HOUR = 4.54;
+
+/** Margin on top of Modal cost, as a multiplier of 1 + margin. */
+export const GROSS_MARGIN = 0.4;
+
+/** Sold rate: Modal cost plus the margin, rounded up to whole cents. */
+export const PRICE_PER_HOUR_USD =
+  Math.ceil(MODAL_GPU_COST_USD_PER_HOUR * (1 + GROSS_MARGIN) * 100) / 100;
 
 export interface Tier {
   hours: number;
@@ -29,7 +51,7 @@ function tierFor(hours: number): Tier {
 /** Price of a block in whole USD cents (rounded half-up, no float drift). */
 export function priceUsdCents(hours: number): number {
   const tier = tierFor(hours);
-  // Use exact integer math: 1.59 USD = 159 cents.
+  // Work in integer cents: PRICE_PER_HOUR_USD is already cent-aligned.
   const baseCents = Math.round(PRICE_PER_HOUR_USD * 100) * hours;
   const discountBp = Math.round(tier.discount * 10000); // basis points
   const net = baseCents * (10000 - discountBp);
@@ -41,6 +63,11 @@ export function priceUsdCents(hours: number): number {
 export function secondsForBlock(hours: number): number {
   tierFor(hours); // validates
   return hours * 3600;
+}
+
+/** The headline rate as display text, e.g. "$6.36/h". */
+export function pricePerHourLabel(): string {
+  return `$${PRICE_PER_HOUR_USD.toFixed(2)}/h`;
 }
 
 export { tierFor };

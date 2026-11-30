@@ -93,7 +93,7 @@ describe("webhook-loss reconciliation via CryptAPI logs", () => {
                     "https://site.example/api/webhooks/gateway/s3cret?invoice=" +
                     p.id +
                     "&nonce=nonce-abc&uuid=uuid-logs&pending=0" +
-                    '&value_coin_convert={"USD": "1908.00"}',
+                    '&value_coin_convert={"USD": "7632.00"}',
                 },
               ],
             },
@@ -217,7 +217,7 @@ describe("webhook-loss reconciliation via CryptAPI logs", () => {
                       "https://site.example/api/webhooks/gateway/s3cret?invoice=" +
                       p.id +
                       "&nonce=nonce-abc&uuid=uuid-logs&pending=0" +
-                      '&value_coin_convert={"USD": "1908.00"}',
+                      '&value_coin_convert={"USD": "7632.00"}',
                   },
                 ],
               },
@@ -257,7 +257,7 @@ describe("webhook-loss reconciliation via CryptAPI logs", () => {
                     "https://site.example/api/webhooks/gateway/s3cret?invoice=" +
                     p.id +
                     "&nonce=nonce-abc&uuid=uuid-logs&pending=0" +
-                    '&value_coin_convert={"USD": "1908.00"}',
+                    '&value_coin_convert={"USD": "7632.00"}',
                 },
               ],
             },

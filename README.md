@@ -1,12 +1,12 @@
 # proxy-agent
 
-Metered, uncensored LLM chat service. Next.js App Router + SQLite + CryptAPI crypto payments, proxying to a llama.cpp `llama-server` on a Runpod pod (started on demand, auto-stopped after idle).
+Metered, uncensored LLM chat service. Next.js App Router + SQLite + CryptAPI crypto payments, proxying to a llama.cpp `llama-server` served by Modal (`qwen38`, scale-to-zero on Modal's side).
 
 ## How it works
 
 - **Auth**: email+password (scrypt), Auth.js (next-auth v5) JWT sessions. `/chat` and `/portal` require login.
 - **Billing**: prepaid time-credit balance in seconds. Every chat request debits actual wall-clock model time (min 1s), atomically, with an append-only audit ledger. Per-user lock — no parallel streams on one account.
-- **Pricing**: $1.59/h (3 × Runpod $0.53/h). Blocks: 1h $1.59 · 3h $4.77 · 6h $9.54 · 12h $19.08 · 24h $36.25 (−5%) · 72h $103.03 (−10%) · 120h $162.18 (−15%).
+- **Pricing**: $6.36/h (Modal H200 $4.54/h + 40% margin; see `src/lib/pricing.ts`). Blocks: 1h $6.36 · 3h $19.08 · 6h $38.16 · 12h $76.32 · 24h $145.01 (−5%) · 72h $412.13 (−10%) · 120h $648.72 (−15%).
 - **Payments**: CryptAPI hosted gateway. `POST /api/purchases` creates a pending purchase + payment address; the signed webhook at `/api/webhooks/gateway/<GATEWAY_WEBHOOK_SECRET>` confirms and credits. Underpayments (vs block price, 2% tolerance) are marked `underpaid` and not credited.
 - **Profile & accounts**: avatar (uploaded picture, or the linked Google/GitHub account's photo as fallback), optional public username, and linked OAuth accounts (verified-email gated; link/unlink from profile settings). Light/dark theme, persisted.
 - **Pod automation**: first chat request ensures the pod is running (`POST /v2/pods/{id}/action` start) and polls `llama-server /health`; an idle stopper halts the pod after `POD_IDLE_TIMEOUT_SECONDS` (default 10 min).

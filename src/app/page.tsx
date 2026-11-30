@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { TIERS, priceUsdCents } from "@/lib/pricing";
+import { TIERS, pricePerHourLabel, priceUsdCents } from "@/lib/pricing";
 
 export default function Home() {
   return (
@@ -15,7 +15,7 @@ export default function Home() {
       </div>
 
       <div className="panel" style={{ padding: 24 }}>
-        <h2 style={{ marginTop: 0 }}>Prepaid time credits — $1.59/h</h2>
+        <h2 style={{ marginTop: 0 }}>Prepaid time credits — {pricePerHourLabel()}</h2>
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <tbody>
             {TIERS.map((t) => (

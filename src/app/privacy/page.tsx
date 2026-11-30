@@ -114,7 +114,7 @@ export default function PrivacyPolicy() {
       <p>
         Account, billing, and chat data are stored in the service&apos;s own
         database on our server in Australia. The AI model runs on rented GPU
-        infrastructure (Runpod); only the message content needed to generate a
+        infrastructure (Modal); only the message content needed to generate a
         response is transmitted there, over an encrypted connection, and it is
         not retained by the model host beyond the request. We keep a record of
         which overseas recipients your data may transit and will name them on

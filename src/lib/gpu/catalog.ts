@@ -74,6 +74,54 @@ export function modelById(id: string): GpuModel | undefined {
   return MODELS.find((m) => m.id === id);
 }
 
+/** A model's captured run parameters, as far as VRAM sizing cares. */
+export interface ModelFit {
+  /** Total weights across the quant's shards, GB. */
+  weightsGb?: number;
+  /** Context the KV cache is sized for. */
+  contextTokens?: number;
+  /** Clusters chosen by hand, when no weights were captured (the built-in). */
+  clusterIds?: string[];
+}
+
+/**
+ * Approximate VRAM a model needs: weights plus an fp16 KV cache sized for the
+ * captured context (12 sparse-attention layers, 2 KV heads). Pure and
+ * DB-free, so both the server and the admin's browser can derive it.
+ */
+export function vramNeedGb(fit: ModelFit): number {
+  const weights = fit.weightsGb ?? 0;
+  const context = fit.contextTokens ?? 262144;
+  const kvGb = (12 * 2 * 2 * 2 * 128 * context) / 1e9;
+  return weights + kvGb;
+}
+
+/** Clusters whose total VRAM holds the weights plus the KV cache. */
+export function clustersFitting(fit: ModelFit): GpuCluster[] {
+  if (!fit.weightsGb) return [];
+  const needGb = vramNeedGb(fit);
+  return CLUSTERS.filter((c) => c.gpuRamGb * c.numGpus >= needGb);
+}
+
+/**
+ * Why a model matches no catalog cluster, in the admin's own terms. Null when
+ * it matches at least one. The list is derived from the captured weights and
+ * context, so "no match" must name the figure that excluded every cluster
+ * rather than leave an empty select.
+ */
+export function clusterShortfall(fit: ModelFit): string | null {
+  // A model with a stored cluster list needs no derivation (the built-in).
+  if (!fit.weightsGb && fit.clusterIds && fit.clusterIds.length > 0) return null;
+  if (clustersFitting(fit).length > 0) return null;
+  if (!fit.weightsGb) {
+    return "No GPU cluster is selected for this model. Pick at least one, or capture its weights so clusters can be derived.";
+  }
+  const context = fit.contextTokens ?? 262144;
+  const needGb = vramNeedGb(fit);
+  const largest = CLUSTERS.reduce((a, c) => Math.max(a, c.gpuRamGb * c.numGpus), 0);
+  return `Needs about ${needGb.toFixed(1)} GB of VRAM (${fit.weightsGb.toFixed(1)} GB weights plus KV at a ${Math.round(context / 1024)}K context); the largest catalog cluster holds ${largest} GB. Lower the captured context or choose a smaller quant.`;
+}
+
 /**
  * Sell rate of a LIVE offer in whole USD cents per hour: the platform margin
  * applied DIRECTLY to the offer's dph_total — never scaled by the cluster GPU

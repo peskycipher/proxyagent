@@ -132,8 +132,8 @@ export default function PortalClient({
         </div>
         <p className="muted" style={{ marginTop: 0, marginBottom: 12 }}>
           {dedicatedMode
-            ? "Dedicated GPU time — bills per hour of instance uptime, including while you are not chatting."
-            : "Shared model time — bills per second of model time while a reply is being generated."}
+            ? "Dedicated GPU time — bills per hour of instance uptime, including while you are not chatting. Buying hours banks them; start the instance in Chat → My GPU. While it runs it serves your chats and its own pack pays; time credits stay untouched."
+            : "Shared model time — bills per second of model time while a reply is being generated. A dedicated GPU is a separate rental below: it bills per hour while it exists, and while one is running it serves your chats on its own pack, leaving these credits untouched."}
         </p>
         {models && models.length > 0 && (
           <div className="tier-field" style={{ marginBottom: 16 }}>

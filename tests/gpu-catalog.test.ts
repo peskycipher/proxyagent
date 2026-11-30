@@ -3,6 +3,7 @@ import {
   CLUSTERS,
   MODELS,
   clusterById,
+  clusterShortfall,
   packSeconds,
   packUsdCentsFromRate,
   pickBestOffer,
@@ -140,5 +141,30 @@ describe("clusterById", () => {
       costHrUsd: 5.0,
       note: "optimal",
     });
+  });
+});
+
+describe("cluster fit for a captured model", () => {
+  it("a model that fits needs no explanation", () => {
+    // IQ3_S is ~84 GB; at a 32K window the largest cluster (8x24 GB) holds it.
+    expect(clusterShortfall({ weightsGb: 84, contextTokens: 32768 })).toBeNull();
+  });
+
+  it("names the figure that excluded every cluster", () => {
+    // The largest catalog cluster holds 192 GB (4x RTX 6000 Ada, or 8x 24 GB).
+    // 300 GB of weights plus KV exceeds every row.
+    const why = clusterShortfall({ weightsGb: 300, contextTokens: 1048576 });
+    expect(why).toMatch(/Needs about \d+(\.\d)? GB of VRAM/);
+    expect(why).toMatch(/largest catalog cluster holds 192 GB/);
+    // The remedy is stated, not left to guesswork.
+    expect(why).toMatch(/Lower the captured context or choose a smaller quant/);
+  });
+
+  it("does not warn about the built-in model's hand-picked cluster list", () => {
+    expect(clusterShortfall({ clusterIds: [...MODELS[0].clusters] })).toBeNull();
+  });
+
+  it("tells the admin when no clusters were chosen at all", () => {
+    expect(clusterShortfall({})).toMatch(/No GPU cluster is selected/);
   });
 });

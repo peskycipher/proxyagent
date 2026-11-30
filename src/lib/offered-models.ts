@@ -9,7 +9,7 @@
  */
 
 import { getDb, newId } from "@/lib/db";
-import { CLUSTERS, MODELS, clusterById, type GpuCluster } from "@/lib/gpu/catalog";
+import { CLUSTERS, MODELS, clusterById, clustersFitting, type GpuCluster } from "@/lib/gpu/catalog";
 
 /** The run parameters the admin captured for a model. */
 export interface ModelConfig {
@@ -170,11 +170,8 @@ function parseClusterIds(raw: string): string[] {
  * total VRAM holds the weights plus the KV cache for the captured context.
  */
 export function clustersForModel(model: OfferedModel): GpuCluster[] {
-  const weights = model.config?.weightsGb;
-  if (!weights) return CLUSTERS.filter((c) => model.clusterIds.includes(c.id));
-  // fp16 KV, 12 sparse-attention layers, 2 KV heads: ~3 GB at 256K context.
-  const context = model.config?.contextTokens ?? 262144;
-  const kvGb = (12 * 2 * 2 * 2 * 128 * context) / 1e9;
-  const needGb = weights + kvGb;
-  return CLUSTERS.filter((c) => c.gpuRamGb * c.numGpus >= needGb);
+  if (!model.config?.weightsGb) {
+    return CLUSTERS.filter((c) => model.clusterIds.includes(c.id));
+  }
+  return clustersFitting(model.config);
 }

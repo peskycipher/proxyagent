@@ -67,7 +67,12 @@ export async function ensureLlamaHealthy(
       return;
     }
     if (Date.now() > deadline) {
-      throw new Error("pod warmup timed out; try again shortly");
+      // A cold backend that is still starting is slow, not broken. Say so:
+      // nothing was billed (billing starts at the first token), so the retry
+      // is free, and "timed out" made users think the service had failed.
+      throw new Error(
+        "the model is still starting up — nothing was charged. Send again in a moment, or retry and it will usually succeed.",
+      );
     }
     onStatus?.("model_loading");
     await sleep(3000);

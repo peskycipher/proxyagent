@@ -155,6 +155,7 @@ async function proxyBillingCompletion(
   );
   if (gate instanceof Response) return gate;
   const balance = gate.balance;
+  const lease = gate.lease;
 
   const rawBody = (await request.json().catch(() => null)) as Record<
     string,
@@ -193,6 +194,7 @@ async function proxyBillingCompletion(
     chatId,
     balance,
     debitRef: `llamaproxy:${chatId}`,
+    lease,
     noDebit: !!gpu,
     onHeartbeat: gpu ? () => gpuControl.touch(userId) : undefined,
   });

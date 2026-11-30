@@ -14,6 +14,7 @@ import {
   acquireChatLock,
   releaseChatLock,
   renewChatLock,
+  type ChatLockLease,
   CHAT_LOCK_RENEW_INTERVAL_MS,
 } from "@/lib/chat/chat-lock";
 import {
@@ -82,8 +83,9 @@ export async function billedStreamGate(
   userId: string,
   /** Dedicated-instance owners gate on their gpu_balances instead. */
   dedicatedBalance?: number,
-): Promise<Response | { balance: number }> {
-  if (!(await acquireChatLock(userId))) {
+): Promise<Response | { balance: number; lease: ChatLockLease }> {
+  const lease = await acquireChatLock(userId);
+  if (!lease) {
     track(`${source}.rejected`, {
       "app.user.id": userId,
       [REJECT_REASON_KEY[source]]: "already_streaming",
@@ -104,7 +106,7 @@ export async function billedStreamGate(
       { status: 402 },
     );
   }
-  return { balance };
+  return { balance, lease };
 }
 
 export interface BilledStreamOpts {
@@ -115,6 +117,8 @@ export interface BilledStreamOpts {
   balance: number;
   /** Ledger reference, e.g. "chat:<id>" or "llamaproxy:<id>". */
   debitRef: string;
+  /** The lock this stream holds. Renewal and release are token-scoped. */
+  lease: ChatLockLease;
   /**
    * Dedicated-instance streams: uptime is billed by the UserPodController
    * clock, so teardown meters the stream (stop-loss, transcript audit) but
@@ -153,7 +157,7 @@ export class BilledStream {
     // pod-controller stream lease (runpod only) — renewing well inside both
     // TTLs so a minutes-long stream never expires mid-flight.
     this.heartbeat = setInterval(() => {
-      renewChatLock(p.userId)
+      renewChatLock(p.lease)
         .then((held) => {
           if (!held)
             logger.error(`${p.source} lock lost mid-stream`, {
@@ -214,7 +218,7 @@ export class BilledStream {
     clearInterval(this.heartbeat);
     endModelStream(this.p.userId);
     try {
-      await releaseChatLock(this.p.userId);
+      await releaseChatLock(this.p.lease);
     } catch (e) {
       logger.error(`${this.p.source} lock release failed`, {
         userId: this.p.userId,

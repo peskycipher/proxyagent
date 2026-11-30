@@ -11,39 +11,65 @@ import { getDb } from "@/lib/db";
  *   TTL (no cleanup process needed).
  * - A live stream renews the TTL on a heartbeat well inside the TTL, so a
  *   minutes-long stream never expires while it is actually running.
+ * - Acquisition returns an owner token. Renewals and releases must present it,
+ *   so a holder that lost the lock to a takeover can no longer extend or
+ *   delete the new holder's row. Without the token the lock's identity was the
+ *   user id alone, which let a stale stream keep a live one's row alive and
+ *   then delete it on teardown.
  */
 
 const CHAT_LOCK_TTL_MS = 90_000;
 export const CHAT_LOCK_RENEW_INTERVAL_MS = 30_000;
 
-/** Try to take the chat lock. False means another stream holds it (or held it recently). */
-export async function acquireChatLock(userId: string): Promise<boolean> {
+/** Proof that a caller owns the lock. Only its holder can renew or release. */
+export interface ChatLockLease {
+  userId: string;
+  token: string;
+}
+
+let tokenCounter = 0;
+
+/** A token unique per acquisition within this isolate and across restarts. */
+function newLockToken(): string {
+  tokenCounter += 1;
+  return `${Date.now().toString(36)}-${tokenCounter.toString(36)}-${crypto.randomUUID()}`;
+}
+
+/**
+ * Try to take the chat lock. Returns the lease when free or expired, or null
+ * when another stream holds it.
+ */
+export async function acquireChatLock(userId: string): Promise<ChatLockLease | null> {
   const db = await getDb();
   const now = Date.now();
+  const token = newLockToken();
   const res = await db.run(
-    `INSERT INTO chat_locks (user_id, expires_at) VALUES (?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET expires_at = excluded.expires_at
+    `INSERT INTO chat_locks (user_id, token, expires_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at
      WHERE chat_locks.expires_at <= ?`,
-    userId, now + CHAT_LOCK_TTL_MS, now,
+    userId, token, now + CHAT_LOCK_TTL_MS, now,
+  );
+  return res.changes > 0 ? { userId, token } : null;
+}
+
+/**
+ * Extend the lock (heartbeat). False means we no longer hold it — the row was
+ * taken over after expiry, or released.
+ */
+export async function renewChatLock(lease: ChatLockLease): Promise<boolean> {
+  const db = await getDb();
+  const res = await db.run(
+    "UPDATE chat_locks SET expires_at = ? WHERE user_id = ? AND token = ?",
+    Date.now() + CHAT_LOCK_TTL_MS, lease.userId, lease.token,
   );
   return res.changes > 0;
 }
 
 /**
- * Extend the lock (heartbeat). False means we no longer hold it — the row was
- * expired and taken over, or released.
+ * Release the lock. Idempotent, and a no-op for a superseded holder: only the
+ * token that owns the row can delete it.
  */
-export async function renewChatLock(userId: string): Promise<boolean> {
+export async function releaseChatLock(lease: ChatLockLease): Promise<void> {
   const db = await getDb();
-  const res = await db.run(
-    "UPDATE chat_locks SET expires_at = ? WHERE user_id = ?",
-    Date.now() + CHAT_LOCK_TTL_MS, userId,
-  );
-  return res.changes > 0;
-}
-
-/** Release the lock. Idempotent. */
-export async function releaseChatLock(userId: string): Promise<void> {
-  const db = await getDb();
-  await db.run("DELETE FROM chat_locks WHERE user_id = ?", userId);
+  await db.run("DELETE FROM chat_locks WHERE user_id = ? AND token = ?", lease.userId, lease.token);
 }

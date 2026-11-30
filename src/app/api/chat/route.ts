@@ -49,6 +49,7 @@ export async function POST(req: Request) {
   const gate = await billedStreamGate("chat", userId, gpu?.balanceSeconds);
   if (gate instanceof Response) return gate;
   const balance = gate.balance;
+  const lease = gate.lease;
 
   const db = await getDb();
   const chatRow = chatId
@@ -107,6 +108,7 @@ export async function POST(req: Request) {
     chatId: effectiveChatId,
     balance,
     debitRef: `chat:${effectiveChatId}`,
+    lease,
     // Dedicated: meter only (stop-loss + transcript audit) — the rental
     // clock already bills these seconds; heartbeat keeps the idle deadline.
     noDebit: !!gpu,

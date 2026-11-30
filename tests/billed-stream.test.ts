@@ -52,7 +52,7 @@ describe("billedStreamGate", () => {
     await m.credit(uid, 100, "purchase:t");
     const g = await m.billedStreamGate("chat", uid);
     expect(!refused(g) && g.balance).toBe(100);
-    expect(await m.acquireChatLock(uid)).toBe(false); // gate holds the lock
+    expect(await m.acquireChatLock(uid)).toBeNull(); // gate holds the lock
   });
 });
 
@@ -63,7 +63,8 @@ describe("BilledStream cleanup", () => {
     const m = await fresh();
     const uid = await m.createUser("bs4@example.com", "password123");
     await m.credit(uid, 100, "purchase:t");
-    const bs = new m.BilledStream({ source: "chat", userId: uid, chatId: "chat_t", balance: 100, debitRef: "chat:t" });
+    const lease = (await m.acquireChatLock(uid))!;
+    const bs = new m.BilledStream({ source: "chat", userId: uid, chatId: "chat_t", balance: 100, debitRef: "chat:t", lease });
     bs.startMetering();
     vi.advanceTimersByTime(10_000);
     const finalizes: number[] = [];
@@ -73,7 +74,7 @@ describe("BilledStream cleanup", () => {
     const open = (await m.db.get<{ open_billed_at: number }>(
       "SELECT open_billed_at FROM users WHERE id = ?", uid))!;
     expect(open.open_billed_at).toBe(1_010_000); // page clock unfrozen at now()
-    expect(await m.acquireChatLock(uid)).toBe(true); // lock released
+    expect(await m.acquireChatLock(uid)).not.toBeNull(); // lock released
     // idempotent: second cleanup neither bills nor finalizes
     await bs.cleanup((billed) => void finalizes.push(billed));
     expect(finalizes).toEqual([10]);
@@ -84,20 +85,21 @@ describe("BilledStream cleanup", () => {
     const m = await fresh();
     const uid = await m.createUser("bs5@example.com", "password123");
     await m.credit(uid, 100, "purchase:t");
-    await m.acquireChatLock(uid);
-    const bs = new m.BilledStream({ source: "chat", userId: uid, chatId: "chat_t", balance: 100, debitRef: "chat:t" });
+    const lease = (await m.acquireChatLock(uid))!;
+    const bs = new m.BilledStream({ source: "chat", userId: uid, chatId: "chat_t", balance: 100, debitRef: "chat:t", lease });
     let billedSeen: number[] = [];
     await bs.cleanup((billed) => void billedSeen.push(billed));
     expect(billedSeen).toEqual([0]);
     expect(await m.balanceSeconds(uid)).toBe(100);
-    expect(await m.acquireChatLock(uid)).toBe(true);
+    expect(await m.acquireChatLock(uid)).not.toBeNull();
   });
 
   it("stop-loss aborts when usage outlives the starting balance", async () => {
     vi.useFakeTimers();
     const m = await fresh();
     const uid = await m.createUser("bs6@example.com", "password123");
-    const bs = new m.BilledStream({ source: "llamaproxy", userId: uid, chatId: "chat_t", balance: 3, debitRef: "llamaproxy:t" });
+    const lease = (await m.acquireChatLock(uid))!;
+    const bs = new m.BilledStream({ source: "llamaproxy", userId: uid, chatId: "chat_t", balance: 3, debitRef: "llamaproxy:t", lease });
     expect(bs.aborter.signal.aborted).toBe(false);
     vi.advanceTimersByTime(3_000);
     expect(bs.aborter.signal.aborted).toBe(true);

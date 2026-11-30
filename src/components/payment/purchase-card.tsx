@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { iconFor } from "@/lib/coin-icons";
 import { iconUrl } from "@/lib/icon-url";
-import { coinLabel, fmt, type Tier } from "@/lib/payment-display";
+import { coinLabel, type Tier } from "@/lib/payment-display";
 import CurrencySelect, { CURRENCIES } from "@/components/payment/currency-select";
 import PaymentDetails, { type ActivePurchase } from "@/components/payment/payment-details";
 import SettleNotice, { type SettleOutcome } from "@/components/payment/settle-notice";

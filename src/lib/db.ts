@@ -78,28 +78,25 @@ function openLocalDb(): SqliteDb {
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
-  // Same ordered sequence as the D1 path, same per-statement tolerance AND
-  // the same visibility: a non-tolerance failure here is how a half-applied
-  // declaration would go unnoticed.
-  const execTolerant = (sql: string) => {
+  // Same list, same tolerance as the D1 path. The driver is synchronous, so it
+  // runs the shared list itself rather than awaiting an async loop that would
+  // finish after this function returned and left the tables missing.
+  for (const sql of declarationStatements()) {
     try {
       db.exec(sql);
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (!/duplicate column|already exists/i.test(message)) {
-        console.error("schema statement failed", { sql: sql.slice(0, 120), message });
-      }
+      if (!isAlreadyApplied(e)) reportFailed(sql, e);
     }
-  };
-  for (const sql of sqlStatements(SCHEMA)) execTolerant(sql);
-  for (const sql of MIGRATIONS) execTolerant(sql);
-  const live = new Set(
-    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
-      .map((r) => r.name),
-  );
-  const missing = DECLARED_TABLES.filter((t) => !live.has(t));
-  if (missing.length > 0) {
-    console.error("schema mismatch: declared tables missing from the database", { missing });
+  }
+  // Same check as the D1 path, logged rather than thrown: a failed verification
+  // used to escape here and kill the process's first query.
+  try {
+    const tables = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    reportMissingTables(tables);
+  } catch (e) {
+    console.error("schema mismatch check failed", { error: (e as Error).message });
   }
   return db;
 }
@@ -204,30 +201,55 @@ export const DECLARED_TABLES = [
  * either: `ALTER TABLE ADD COLUMN` has no `IF NOT EXISTS` form, and a
  * duplicate-column error aborts an entire D1 batch, so tolerance has to be per
  * statement. See docs/research/sql-portability.md §4.
+ *
+ * Both drivers call this. They used to carry their own copy, which drifted:
+ * the D1 copy guarded its verification call and the local copy did not, so a
+ * failed check killed the local process's first query instead of logging.
  */
-async function runSequential(
-  statements: readonly string[],
-  run: (sql: string) => Promise<unknown>,
-): Promise<void> {
-  for (const sql of statements) {
+/** "Already applied", the only failure a boot may ignore. */
+function isAlreadyApplied(e: unknown): boolean {
+  const message = e instanceof Error ? e.message : String(e);
+  return /duplicate column|already exists/i.test(message);
+}
+
+function reportFailed(sql: string, e: unknown): void {
+  const message = e instanceof Error ? e.message : String(e);
+  console.error("schema statement failed", { sql: sql.slice(0, 120), message });
+}
+
+/**
+ * Every statement a boot must run, in order: the declaration, then the ordered
+ * changes. One list, so the two drivers cannot disagree about what "up to
+ * date" means. Drivers supply the execution because one is synchronous.
+ */
+export function declarationStatements(): string[] {
+  return [...sqlStatements(SCHEMA), ...MIGRATIONS];
+}
+
+/** Apply the declaration through an async executor (the D1 driver). */
+async function applyDeclaration(run: (sql: string) => Promise<unknown>): Promise<void> {
+  for (const sql of declarationStatements()) {
     try {
       await run(sql);
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (/duplicate column|already exists/i.test(message)) continue;
-      console.error("schema statement failed", { sql: sql.slice(0, 120), message });
+      if (!isAlreadyApplied(e)) reportFailed(sql, e);
     }
   }
 }
 
 /** Log the declared tables the live database is missing. Never throws. */
+function reportMissingTables(live: readonly string[]): void {
+  const seen = new Set(live);
+  const missing = DECLARED_TABLES.filter((t) => !seen.has(t));
+  if (missing.length > 0) {
+    console.error("schema mismatch: declared tables missing from the database", { missing });
+  }
+}
+
+/** Verify through an async table list (the D1 driver). Never throws. */
 async function verifyDeclaredTables(listTables: () => Promise<string[]>): Promise<void> {
   try {
-    const live = new Set(await listTables());
-    const missing = DECLARED_TABLES.filter((t) => !live.has(t));
-    if (missing.length > 0) {
-      console.error("schema mismatch: declared tables missing from the database", { missing });
-    }
+    reportMissingTables(await listTables());
   } catch (e) {
     console.error("schema mismatch check failed", { error: (e as Error).message });
   }
@@ -237,8 +259,7 @@ function ensureD1Schema(d1: D1Like): Promise<unknown> {
   // Idempotent (CREATE ... IF NOT EXISTS); runs once per isolate. Cheap on
   // cold start; a real migration workflow can replace this later.
   d1SchemaReady ??= (async () => {
-    await runSequential(sqlStatements(SCHEMA), (sql) => d1.prepare(sql).run());
-    await runSequential(MIGRATIONS, (sql) => d1.prepare(sql).run());
+    await applyDeclaration(async (sql) => d1.prepare(sql).run());
     await verifyDeclaredTables(async () => {
       const res = await d1
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -253,9 +274,11 @@ function ensureD1Schema(d1: D1Like): Promise<unknown> {
 }
 
 /**
- * Ordered changes applied on top of SCHEMA. Exported so the migration pass can
- * be exercised through the module's interface (replay on a warm database)
- * rather than by reaching into its internals.
+ * Ordered changes applied on top of SCHEMA: schema only, never data. A seed
+ * here would be policy carried in a statement list and replayed on every boot,
+ * which is why the operator seed lives beside this list rather than inside it.
+ * Exported so the migration pass can be exercised through the module's
+ * interface (replay on a warm database).
  */
 export const MIGRATIONS = [
   "ALTER TABLE purchases ADD COLUMN nonce TEXT",
@@ -265,8 +288,6 @@ export const MIGRATIONS = [
   "ALTER TABLE users ADD COLUMN avatar TEXT",
   // Optional public username (unique among set values, case-insensitive).
   "ALTER TABLE users ADD COLUMN username TEXT",
-  // Uniqueness is enforced only for non-NULL usernames (partial index).
-  "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
   // Provider profile picture URL captured at link time (avatar fallback).
   "ALTER TABLE linked_accounts ADD COLUMN provider_picture TEXT",
   // Per-GPU credit packs: purchases carry the cluster they price against,
@@ -282,13 +303,6 @@ export const MIGRATIONS = [
   // Account role. New rows get 'standard' from the column default; the seed
   // below pins the operator account to 'admin' (idempotent).
   "ALTER TABLE users ADD COLUMN account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin'))",
-  // Seed the operator flag exactly once, and only once the account exists.
-  // Inferring "already seeded" from the users table fails: after a deliberate
-  // demotion "no admin exists" is true again and the seed would re-promote, so
-  // the marker carries the decision. The same pair runs again when an account
-  // is created, so a fresh database promotes the operator on first signup
-  // rather than waiting for an unrelated later boot.
-  ...operatorSeedStatements(),
   "ALTER TABLE chat_locks ADD COLUMN token TEXT NOT NULL DEFAULT ''",
   // Per-user start reservation: exactly one lifecycle.start creates at a time
   // (two racing purchases both see the pod off; the loser must not create).
@@ -415,6 +429,9 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_linked_provider_account ON linked_accounts(provider, provider_account_id);
 
+-- Uniqueness is enforced only for non-NULL usernames.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL;
+
 -- Models the portal's "Model to run" select offers, managed from /admin.
 CREATE TABLE IF NOT EXISTS offered_models (
   id TEXT PRIMARY KEY,
@@ -460,13 +477,13 @@ CREATE TABLE IF NOT EXISTS gpu_start_leases (
 );`;
 
 /**
- * Promotion statements for the operator flag, run when the account appears.
+ * Promotion statements for the operator flag: a seed, not a schema change.
  *
- * The migration pass claims its marker on the first boot, which on a fresh
- * database happens before anyone has signed up. A later migration pass would
- * never promote the operator, so the same guarded pair is exposed here and
- * called whenever an account is created. Both statements are no-ops once the
- * marker is claimed, so this cannot re-promote a deliberate demotion.
+ * Called when an account is created, because a boot cannot promote an account
+ * that does not exist yet. Both statements are no-ops once the marker is
+ * claimed, so this cannot re-promote a deliberate demotion. It deliberately
+ * does not sit in the migration list: that list is DDL, replayed on every
+ * boot, and policy does not belong in a statement array.
  */
 export function operatorSeedStatements(): string[] {
   return [

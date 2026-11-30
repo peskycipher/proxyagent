@@ -14,8 +14,19 @@ vi.mock("@/lib/pod", () => ({
 }));
 
 vi.mock("@/lib/vast", () => ({
-  configured: () => false,
+  // Mirrors the real gate: a vast instance is only "configured" when the
+  // provider is not modal and both VAST_* names are set. Hardcoding false here
+  // silently sent every warmup down the health-only branch.
+  configured: () =>
+    process.env.MODEL_PROVIDER !== "modal" &&
+    !!process.env.VAST_API_KEY &&
+    !!process.env.VAST_INSTANCE_ID,
   llamaBase: vi.fn(async () => "http://llama.test"),
+  getPod: vi.fn(),
+  startPod: vi.fn(),
+  stopPod: vi.fn(),
+  isConflict: () => false,
+  llamaHealthy: vi.fn(async () => true),
 }));
 
 type WaitUntilFn = (p: Promise<unknown>) => void;
@@ -33,11 +44,18 @@ import { track } from "@/lib/telemetry";
 describe("warmModelOnChatLanding", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.MODEL_PROVIDER = "runpod";
+    // The shared-lifecycle branch: direct provider with a vast instance named.
+    // Without VAST_* the warmup only polls health and never starts a pod, so
+    // the lifecycle assertions below would have nothing to observe.
+    process.env.MODEL_PROVIDER = "direct";
+    process.env.VAST_API_KEY = "k";
+    process.env.VAST_INSTANCE_ID = "1";
     waitUntil = (p) => p.catch(() => undefined);
   });
   afterEach(() => {
     delete process.env.MODEL_PROVIDER;
+    delete process.env.VAST_API_KEY;
+    delete process.env.VAST_INSTANCE_ID;
     waitUntil = undefined;
   });
 

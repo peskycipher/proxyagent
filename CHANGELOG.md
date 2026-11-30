@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **RunPod provider**: the RunPod client, its `MODEL_PROVIDER=runpod` branch, and the shared-lifecycle routing that existed only to pick between it and vast.ai. The configured pod (`dx946hiesv4qws`) returns 404 "pod not found", and production serves from Modal (`MODEL_PROVIDER=modal`), so the branch was unreachable dead code on every path that had to route around it. A deployment still setting `MODEL_PROVIDER=runpod` now fails loudly at the provider selector instead of silently starting nothing; the `RUNPOD_*` worker secrets are inert and can be deleted. Vast.ai stays: it is the provider behind the paid dedicated-GPU rental product.
+
 ### Added
 
 - **Backend instance pill (chat box ↔ vast.ai webhook linkage)**: lifecycle notifications from the vast.ai webhook (started/stopped/offline/deleted/error) are now mapped and stored in the `PodController` DO (`src/lib/vast-events.ts` → webhook receiver → DO), and the existing 10s presence heartbeat returns them as `backend` so the chat box shows a live status pill above the message list — green "Backend online", amber "Backend idle — your next message starts it", red "Backend error". A non-live state is health-verified against llama-server (20s probe cache) before display, since the budget host is known to self-recover; a passing probe upgrades the pill to online. Ops-only event types (low_credit, billing_failed, outbid…) stay out of the UI, and account-wide webhook events naming another instance id are ignored.

@@ -17,7 +17,7 @@ import {
 /**
  * Single-owner pod lifecycle controller.
  *
- * Every Runpod start/stop transition goes through this Durable Object, so no
+ * Every vast start/stop transition goes through this Durable Object, so no
  * two isolates can race duplicate transitions (the old 409 bug). The idle
  * stop runs as a DO alarm — it fires with zero request traffic, sub-minute
  * precision, and survives isolate death and deploys.
@@ -51,7 +51,7 @@ export class PodController extends DurableObject {
   private async restoreAlarm(): Promise<void> {
     try {
       // Modal (and a static direct endpoint) has no pod to idle-stop. Drop a
-      // stale alarm left by a previous vast/runpod deployment instead of
+      // stale alarm left by a previous vast deployment instead of
       // waking up to call a provider this deployment no longer serves.
       if (!hasSharedLifecycle()) {
         await this.ctx.storage.deleteAlarm();
@@ -166,7 +166,7 @@ export class PodController extends DurableObject {
    * llama-server. Unknown (no event seen yet) → null; UI hides the pill.
    */
   async backendStatus(): Promise<BackendEvent | null> {
-    // No vast instance behind this deployment (Modal, runpod, static direct):
+    // No vast instance behind this deployment (Modal, static direct):
     // the pill's truth is llama-server health, never a stored vast event.
     if (!vastConfigured()) {
       const healthy = await this.probeHealth();

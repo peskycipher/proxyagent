@@ -13,7 +13,7 @@ function llamaHeaders(): Record<string, string> {
 
 /**
  * Ensures the model backend is ready to accept the request; reports progress
- * via onStatus. runpod or a vast instance named in VAST_*: start the pod and
+ * via onStatus. A vast instance named in VAST_*: start the pod and
  * poll llama-server /health (see lib/pod.ts). Modal and the static direct
  * setup: only poll /health — Modal scales itself, and the proxy holds the
  * request while the server is cold.

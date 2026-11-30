@@ -18,7 +18,7 @@ describe("decideStart (v2 snapshot → transition decision)", () => {
     expect(decideStart({ status: "PROVISIONING", actions: ["start"] })).toBe("wait");
   });
 
-  it("stopped pods start only when Runpod advertises the action", () => {
+  it("stopped pods start only when the provider advertises the action", () => {
     expect(decideStart({ status: "EXITED", actions: ["start", "delete"] })).toBe("start");
   });
 

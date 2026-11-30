@@ -1,6 +1,6 @@
 /**
  * Vast.ai REST pod control for the "direct" provider (the on-demand llama.cpp
- * instance). Mirrors the runpod.ts surface (getPod/startPod/stopPod + llama
+ * instance). Mirrors the pod-control surface (getPod/startPod/stopPod + llama
  * health) so the pod-control layer selects between them by env.
  *
  * Endpoints verified against the live API 2026-10-02 (CLI --curl equivalence):
@@ -33,12 +33,12 @@ export function isConflict(e: unknown): boolean {
 
 /**
  * The vast pod client drives the shared box only on the "direct" provider.
- * Modal and runpod deployments may still carry VAST_* secrets; they must not
+ * A Modal deployment may still carry VAST_* secrets; it must not
  * start, stop, or webhook-track a vast instance they no longer serve.
  */
 export function configured(): boolean {
   const provider = process.env.MODEL_PROVIDER;
-  if (provider === "runpod" || provider === "modal") return false;
+  if (provider === "modal") return false;
   return !!process.env.VAST_API_KEY && !!process.env.VAST_INSTANCE_ID;
 }
 

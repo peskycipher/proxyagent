@@ -277,6 +277,8 @@ export const MIGRATIONS = [
   "ALTER TABLE purchases ADD COLUMN model_id TEXT",
   // Which offered model the rental serves (an admin-added repo, not just the built-in).
   "ALTER TABLE user_pods ADD COLUMN model_id TEXT",
+  // Buying rental hours starts a billing box only when the buyer asked for it.
+  "ALTER TABLE purchases ADD COLUMN autorent INTEGER NOT NULL DEFAULT 0",
   // Account role. New rows get 'standard' from the column default; the seed
   // below pins the operator account to 'admin' (idempotent).
   "ALTER TABLE users ADD COLUMN account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin'))",
@@ -351,7 +353,8 @@ CREATE TABLE IF NOT EXISTS purchases (
   confirmed_at INTEGER,
   nonce TEXT,
   model_id TEXT,
-  cluster_id TEXT
+  cluster_id TEXT,
+  autorent INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS credit_txns (

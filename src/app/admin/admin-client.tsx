@@ -10,6 +10,7 @@
 import { Fragment, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { OfferedModel } from "@/lib/offered-models";
+import { clusterShortfall } from "@/lib/gpu/catalog";
 import type { AnalysisResult } from "@/lib/gpu/analyze";
 
 /** The analyzed settings, as label/value pairs for the read-only fields. */
@@ -201,6 +202,10 @@ export default function AdminClient({
                   <div className="muted">
                     {m.hfRepo ? `${m.hfRepo} · ` : ""}{m.clusterIds.length} clusters{m.removable ? "" : " · built-in"}
                   </div>
+                  {(() => {
+                    const why = clusterShortfall({ ...(m.config ?? {}), clusterIds: m.clusterIds });
+                    return why ? <div className="error" style={{ marginTop: 4 }}>{why}</div> : null;
+                  })()}
                 </td>
                 <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                   {m.removable && (

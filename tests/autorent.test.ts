@@ -72,9 +72,9 @@ async function fresh() {
   const db = await import("@/lib/db");
   const users = await import("@/lib/users");
   const purchases = await import("@/lib/purchases");
-  const { putPodRow, getPodRow } = await import("@/lib/gpu/store");
+  const { putPodRow, getPodRow, gpuBalance } = await import("@/lib/gpu/store");
   const { maybeAutoRent, fireAutoRent } = await import("@/lib/gpu/autorent");
-  return { purchases, users, putPodRow, getPodRow, maybeAutoRent, fireAutoRent, getDb: db.getDb };
+  return { purchases, users, putPodRow, getPodRow, gpuBalance, maybeAutoRent, fireAutoRent, getDb: db.getDb };
 }
 
 afterEach(() => {
@@ -93,7 +93,7 @@ describe("maybeAutoRent", () => {
   it("auto-rents a confirmed cluster pack with the buyer's selected model", async () => {
     const m = await fresh();
     const uid = await m.users.createUser("a@example.com", "password123");
-    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "mymodel");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "mymodel", true);
     fakeStart.mockResolvedValue({ ok: true, status: { state: "starting", clusterId: "rtx4090x4", instanceId: 7 } });
     await m.maybeAutoRent(p);
     expect(fakeStart).toHaveBeenCalledWith(uid, "rtx4090x4", "mymodel");
@@ -103,7 +103,7 @@ describe("maybeAutoRent", () => {
   it("falls back to the cluster default when no model was selected", async () => {
     const m = await fresh();
     const uid = await m.users.createUser("b@example.com", "password123");
-    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", undefined, true);
     fakeStart.mockResolvedValue({ ok: true, status: { state: "starting" } });
     await m.maybeAutoRent(p);
     expect(fakeStart).toHaveBeenCalledWith(uid, "rtx4090x4", undefined);
@@ -117,10 +117,24 @@ describe("maybeAutoRent", () => {
     expect(fakeStart).not.toHaveBeenCalled();
   });
 
+  it("does not start a box when the buyer did not opt in", async () => {
+    // Buying hours used to begin billing an instance nobody asked to run.
+    // Now the pack banks and Chat -> My GPU's Start button begins the rental.
+    const m = await fresh();
+    const uid = await m.users.createUser("optout@example.com", "password123");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", undefined, false);
+    await m.purchases.confirmPurchase(p.id, "uuid-i");
+    await m.maybeAutoRent(p);
+    expect(fakeStart).not.toHaveBeenCalled();
+    // Confirmation credits the cluster balance itself; only the automatic
+    // start is withheld, so the hours remain spendable from the Start button.
+    expect(await m.gpuBalance(uid, "rtx4090x4")).toBe(6 * 3600);
+  });
+
   it("does nothing when GPU rentals are not enabled", async () => {
     const m = await fresh();
     const uid = await m.users.createUser("d@example.com", "password123");
-    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", undefined, true);
     fakeRentals.enabled = false;
     await m.maybeAutoRent(p);
     expect(fakeStart).not.toHaveBeenCalled();
@@ -139,7 +153,7 @@ describe("maybeAutoRent", () => {
       billed_upto: Date.now(),
       last_activity_at: Date.now(),
     });
-    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", undefined, true);
     await m.maybeAutoRent(p);
     expect(fakeStart).not.toHaveBeenCalled();
   });
@@ -147,7 +161,7 @@ describe("maybeAutoRent", () => {
   it("a rental failure after confirmation does not throw — seconds stay banked", async () => {
     const m = await fresh();
     const uid = await m.users.createUser("f@example.com", "password123");
-    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "mymodel");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "mymodel", true);
     fakeStart.mockResolvedValue({ ok: false, error: "no rentable offers for rtx4090x4" });
     await expect(m.maybeAutoRent(p)).resolves.toBeUndefined();
   });
@@ -155,7 +169,7 @@ describe("maybeAutoRent", () => {
   it("a pod-row read failure does not throw and does not start (unknown state)", async () => {
     const m = await fresh();
     const uid = await m.users.createUser("h@example.com", "password123");
-    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "mymodel");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "mymodel", true);
     storeState.failRead = true;
     await expect(m.maybeAutoRent(p)).resolves.toBeUndefined();
     expect(fakeStart).not.toHaveBeenCalled();
@@ -166,7 +180,7 @@ describe("fireAutoRent", () => {
   it("re-reads the purchase, auto-rents it, and completes without a cloudflare context", async () => {
     const m = await fresh();
     const uid = await m.users.createUser("g@example.com", "password123");
-    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "pickedmodel");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", "pickedmodel", true);
     fakeStart.mockResolvedValue({ ok: true, status: { state: "starting" } });
     await m.fireAutoRent(uid, p.id);
     expect(fakeStart).toHaveBeenCalledWith(uid, "rtx4090x4", "pickedmodel");
@@ -181,7 +195,7 @@ describe("fireAutoRent", () => {
   it("a purchase re-read failure does not throw through the caller", async () => {
     const m = await fresh();
     const uid = await m.users.createUser("i@example.com", "password123");
-    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4");
+    const p = await m.purchases.createPurchase(uid, 6, "btc", "n", "rtx4090x4", undefined, true);
     await (await m.getDb()).run("DROP TABLE purchases");
     await expect(m.fireAutoRent(uid, p.id)).resolves.toBeUndefined();
     expect(fakeStart).not.toHaveBeenCalled();

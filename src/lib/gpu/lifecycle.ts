@@ -92,6 +92,9 @@ export async function startGpuPod(
         hfRepo: model?.hfRepo ?? null,
         modelName: model?.name ?? null,
         modelFiles: model?.hfRepo ? await port.weightFiles(model.hfRepo) : [],
+        // An unconfigured model (the built-in included) keeps the launch
+        // fallback; only an admin's captured window overrides it.
+        contextTokens: model?.config?.contextTokens ?? null,
       });
     } catch (e) {
       logger.error("gpu start: createInstance failed", { userId, clusterId, error: (e as Error).message });

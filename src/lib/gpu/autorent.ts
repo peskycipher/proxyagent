@@ -35,6 +35,10 @@ import type { PurchaseRow } from "@/lib/purchases";
 export async function maybeAutoRent(purchase: PurchaseRow): Promise<void> {
   // Cluster packs only; shared-pool purchases are structurally excluded.
   if (!purchase.cluster_id) return;
+  // Buying hours must not start billing a box on its own: the buyer opts in
+  // when they submit the purchase. A false/unset flag leaves the pack banked
+  // for the Start button, which is the same state a failed rent leaves today.
+  if (!purchase.autorent) return;
   // gpuRentalsEnabled covers deployments without a vast account key; other
   // statuses (underpaid/expired) never reach the credited branch that calls this.
   if (!gpuRentalsEnabled()) return;

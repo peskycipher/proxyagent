@@ -25,6 +25,7 @@ export default function PurchaseCard({
   onBalanceUpdate,
   clusterId,
   modelId,
+  offerAutoRent,
   currencySlot,
   tiersSlot,
   quoteUnavailable,
@@ -38,6 +39,9 @@ export default function PurchaseCard({
   /** The My GPU model selected for this cluster — recorded on the purchase so
    *  auto-rent serves it (cluster default when unset). */
   modelId?: string;
+  /** Per-GPU packs only: offer "start the rental when payment confirms".
+   *  Unoffered, the pack is banked and the Start button begins the rental. */
+  offerAutoRent?: boolean;
   /** Host element for the currency select (e.g. the card heading's top-right). */
   currencySlot?: HTMLElement | null;
   /** Host element for the time-block buttons (e.g. the selected cluster row).
@@ -56,6 +60,8 @@ export default function PurchaseCard({
   const [active, setActive] = useState<ActivePurchase | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  /** Off by default: a purchase banks hours; starting the box is its own act. */
+  const [autoRent, setAutoRent] = useState(false);
   /** Terminal settle outcome of the last active purchase: "underpaid" | "expired". */
   const [settle, setSettle] = useState<SettleOutcome | null>(null);
   /** Display currency for prices; rate = how many CUR one USD buys. */
@@ -152,6 +158,7 @@ export default function PurchaseCard({
         coin,
         ...(clusterId ? { clusterId } : {}),
         ...(clusterId && modelId ? { modelId } : {}),
+        ...(clusterId && offerAutoRent && autoRent ? { autorent: true } : {}),
       }),
     });
     const body = await res.json();
@@ -237,6 +244,20 @@ export default function PurchaseCard({
             })}
           </div>
         </div>
+      )}
+      {selectedTier && offerAutoRent && clusterId && (
+        <label className="muted" style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 12 }}>
+          <input
+            type="checkbox"
+            checked={autoRent}
+            onChange={(e) => setAutoRent(e.target.checked)}
+            disabled={busy}
+          />
+          <span>
+            Start the GPU when the payment confirms. The instance bills by the hour
+            while it exists, including when you are not chatting, until it is stopped.
+          </span>
+        </label>
       )}
       {selectedTier && (
         <button type="button" className="btn btn-primary btn-block tier-buy" onClick={buy} disabled={busy || coins.length === 0 || selectedTier.cents < 0}>

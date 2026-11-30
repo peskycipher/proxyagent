@@ -84,15 +84,30 @@ do
 done
 
 # --gguf-dir accepts a shard whose name contains IQ3_S (setup.py gguf_dir_shards).
-# 262144 is the native max. --yes leaves the experimental speed projection off.
+# --yes leaves the experimental speed projection off.
 # --vision no: text serve path. Unset reasoning_effort keeps the template's xhigh sentence.
-./setup.sh --yes --family qwen --model IQ3_S --context 262144 --vision no \\
+#
+# Context and concurrency. 262144 is the native max, but it costs expert-cache
+# VRAM for the whole context whether or not a request reaches it: Strata charges
+# ~0.56 GiB per slot at 32K and ~0.95 GiB per slot at 262K with KV streaming, and
+# that memory is what decode reads the experts from. The provisioner passes the
+# model's captured context (RENTAL_CONTEXT); the fallback matches the built-in
+# catalog's 262144 so an unconfigured model keeps its native window.
+#
+# RENTAL_PARALLEL defaults to 1. A dedicated rental serves ONE account (the
+# chat route holds a single stream per user), so extra slots only help that
+# user's overlapping requests, and Strata recommends more than one only where
+# the expert cache still holds half the model's experts beside the slots.
+RENTAL_CONTEXT="\${RENTAL_CONTEXT:-262144}"
+export RENTAL_PARALLEL="\${RENTAL_PARALLEL:-1}"
+./setup.sh --yes --family qwen --model IQ3_S --context "$RENTAL_CONTEXT" --vision no \\
   --no-browser --gpu 0 --gguf-dir /workspace/gguf --data-dir /workspace/Strata-data \\
   --host 0.0.0.0 --api-key "\${API_KEY:?API_KEY required}" --port 8080 --no-start \\
   --experimental-speed-projection off
 
 python3 - <<'PY'
 import json
+import os
 from pathlib import Path
 name = "Qwen3.8-Flash-Next Abliterated Uncensored Turbo Brilliance"
 paths = list(Path("/opt/Strata").glob("strata-iq3_s.json"))
@@ -105,6 +120,9 @@ cfg["model_name"] = name
 cfg["aliases"] = [name]
 cfg["fit_max_tokens"] = True
 cfg["reasoning_budget_tokens"] = 32768
+# Slots: Strata reads "parallel" from the model config (--batch/--slots alias).
+# Left at 1 unless the owner asked for more; see the launch comment.
+cfg["parallel"] = int(os.environ.get("RENTAL_PARALLEL", "1"))
 # Dedicated instances are reached at the vast ip:port, which changes per
 # rental — pin the host would lock the Worker out. Wildcard + API key instead.
 cfg["allowed_hosts"] = ["*"]
@@ -118,7 +136,7 @@ cfg["sampling"] = {
 }
 cfg_path.write_text(json.dumps(cfg, indent=1) + "\\n")
 shared = Path(str(cfg_path).removesuffix(".json") + ".shared-settings.json")
-# Qwen's 262144+131072 budgets do not fit in 256K. One Strata completion limit, so 32K total.
+# One Strata completion limit, so reasoning and answer share 32K.
 shared.write_text(json.dumps({
     "max_tokens": 32768,
     "reasoning_budget_tokens": 32768,
@@ -144,6 +162,16 @@ for i in $(seq 1 180); do
 done
 curl -fsS http://127.0.0.1:8080/health | head -c 500 || echo "health not ready"
 echo
+
+# What the engine actually runs with. --context is the total window and --parallel
+# divides it, so a raised slot count can silently shrink each conversation. Print
+# both from the server itself; a flag Strata ignored shows up here, not in chat.
+curl -fsS -H "Authorization: Bearer \${API_KEY}" http://127.0.0.1:8080/props \\
+  | python3 -c 'import json,sys
+p = json.load(sys.stdin)
+g = p.get("default_generation_settings") or {}
+print("effective context", g.get("n_ctx"), "slots", p.get("total_slots"))' \\
+  || echo "props unreadable; check /workspace/strata.log"
 
 if [ -n "\${CF_TUNNEL_TOKEN:-}" ]; then
   if [ ! -x /usr/local/bin/cloudflared ]; then

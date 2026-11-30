@@ -29,7 +29,7 @@ export default function MessageList({
             </div>
           </div>
         ))}
-        {status && <div className="muted msg-note">⏳ {status} — first response may take a minute while the model loads…</div>}
+        {status && <div className="muted msg-note">⏳ {status} — the model is waking up; the first reply can take a minute. Nothing is charged until it starts answering.</div>}
         {error && <div className="error msg-note">{error}</div>}
         <div ref={bottomRef} />
       </div>

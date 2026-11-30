@@ -91,8 +91,14 @@ export default function PortalClient({
   // loaded fine but no qualifying live price exists for the picked cluster —
   // the tier buttons, coin picker and Buy are withheld, not placeholders.
   const quoteUnavailable = !!model && !!cluster && cluster.tiers === null;
-  /** No model picked yet → the card shows "$--" placeholders instead of prices. */
-  const activeTiers = model ? (cluster?.tiers ?? []) : tiers.map((t) => ({ ...t, cents: -1 }));
+  /**
+   * The card prices the SHARED product unless the user has deliberately opened
+   * the dedicated-GPU section and picked a priced cluster. The portal used to
+   * render "$--" and a disabled Buy until a model was chosen, which left the
+   * default purchase path (shared time credits) unusable from the portal.
+   */
+  const dedicatedMode = !!model;
+  const activeTiers = dedicatedMode ? (cluster?.tiers ?? []) : tiers;
 
   return (
     <main style={{ maxWidth: 860, margin: "0 auto", padding: "40px 20px" }}>
@@ -124,9 +130,14 @@ export default function PortalClient({
           <h2 style={{ margin: 0 }}>Buy time credits</h2>
           <div ref={currencySlotRef} />
         </div>
+        <p className="muted" style={{ marginTop: 0, marginBottom: 12 }}>
+          {dedicatedMode
+            ? "Dedicated GPU time — bills per hour of instance uptime, including while you are not chatting. Buying hours banks them; start the instance in Chat → My GPU. While it runs it serves your chats and its own pack pays; time credits stay untouched."
+            : "Shared model time — bills per second of model time while a reply is being generated. A dedicated GPU is a separate rental below: it bills per hour while it exists, and while one is running it serves your chats on its own pack, leaving these credits untouched."}
+        </p>
         {models && models.length > 0 && (
           <div className="tier-field" style={{ marginBottom: 16 }}>
-            <div className="muted field-label">Model to run</div>
+            <div className="muted field-label">Dedicated GPU rental (optional)</div>
             <select
               id="model-select"
               className="input"
@@ -152,7 +163,7 @@ export default function PortalClient({
               }}
               aria-label="Model to run"
             >
-              <option value="">Select a model…</option>
+              <option value="">No GPU — shared model time</option>
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -234,10 +245,10 @@ export default function PortalClient({
             )}
             <div className="muted" style={{ marginTop: 6 }}>
               {quoteUnavailable
-                ? "Live GPU rate unavailable — per-GPU packs can't be priced right now. Try the model again later; shared-pool pricing in the My GPU modal is unaffected."
+                ? "Live GPU rate unavailable, so dedicated rentals can't be priced right now. Shared time credits above are unaffected and can still be bought."
                 : cluster && cluster.rateHrUsd !== null
-                  ? `Pricing ${cluster.gpuName} × ${cluster.numGpus} at $${cluster.rateHrUsd.toFixed(2)}/h (live Vast rate + 20%). Credits land on that cluster's pack — start the instance in Chat → My GPU.`
-                  : "Select a cluster above to price the time blocks."}
+                  ? `Renting ${cluster.gpuName} × ${cluster.numGpus} at $${cluster.rateHrUsd.toFixed(2)}/h (live Vast rate + 20%). Buying hours banks them on that cluster; start the instance in Chat → My GPU, and it bills while it exists.`
+                  : "Select a cluster above to price the rental hours."}
             </div>
           </div>
         )}
@@ -246,8 +257,9 @@ export default function PortalClient({
           coins={coins}
           clusterId={cluster?.id}
           currencySlot={currencySlot}
-          tiersSlot={model ? tiersSlot : null}
+          tiersSlot={dedicatedMode ? tiersSlot : null}
           quoteUnavailable={quoteUnavailable}
+          offerAutoRent={!!cluster}
           onBalanceUpdate={setBalance}
         />
       </div>

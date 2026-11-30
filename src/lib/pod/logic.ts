@@ -24,7 +24,7 @@ export interface PodSnapshot {
  * - "wait": a transition is already underway (STARTING/PROVISIONING, or no
  *   `start` action available) — polling llama-server is the right move and a
  *   second `start` call would 409.
- * - "start": the pod needs starting and Runpod advertises the transition.
+ * - "start": the pod needs starting and vast advertises the transition.
  * - "error": pod is in ERROR — no transition will fix it.
  */
 export function decideStart(pod: PodSnapshot): "noop-running" | "wait" | "start" | "error" {

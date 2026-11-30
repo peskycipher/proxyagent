@@ -21,6 +21,8 @@ export interface PurchaseRow {
   cluster_id: string | null;
   /** The My GPU model selected at purchase time (cluster-pack packs only). */
   model_id: string | null;
+  /** Did the buyer ask for the rental to start on confirmation? */
+  autorent: number;
 }
 
 /**
@@ -38,6 +40,7 @@ export async function createPurchase(
   nonce?: string,
   clusterId?: string,
   modelId?: string,
+  autorent?: boolean,
 ): Promise<PurchaseRow> {
   tierFor(hours); // throws for unknown block sizes
   if (clusterId && !clusterById(clusterId)) throw new Error(`Unknown cluster: ${clusterId}`);
@@ -68,10 +71,11 @@ export async function createPurchase(
     nonce: nonce ?? null,
     cluster_id: clusterId ?? null,
     model_id: clusterId ? modelId ?? null : null,
+    autorent: clusterId && autorent ? 1 : 0,
   };
   await (await getDb()).run(
-    "INSERT INTO purchases (id, user_id, coin, address_in, seconds, amount_usd_cents, status, created_at, nonce, cluster_id, model_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-    row.id, row.user_id, row.coin, null, row.seconds, row.amount_usd_cents, "pending", row.created_at, row.nonce, row.cluster_id, row.model_id,
+    "INSERT INTO purchases (id, user_id, coin, address_in, seconds, amount_usd_cents, status, created_at, nonce, cluster_id, model_id, autorent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+    row.id, row.user_id, row.coin, null, row.seconds, row.amount_usd_cents, "pending", row.created_at, row.nonce, row.cluster_id, row.model_id, row.autorent,
   );
   return row;
 }

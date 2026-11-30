@@ -156,7 +156,7 @@ export class BilledStream {
       Math.max(1, p.balance) * 1000,
     );
     // Keep both locks alive while the stream runs — the chat lock TTL and the
-    // pod-controller stream lease (runpod only) — renewing well inside both
+    // pod-controller stream lease (vast only) — renewing well inside both
     // TTLs so a minutes-long stream never expires mid-flight.
     this.heartbeat = setInterval(() => {
       renewChatLock(p.lease)

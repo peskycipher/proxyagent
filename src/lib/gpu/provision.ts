@@ -179,12 +179,21 @@ export interface InstanceInfo {
  * `hfRepo`/`modelName`/`modelFiles` come from the offered_models row so an
  * admin-added model deploys ITS weights and serves ITS name. The shell
  * script interpolates them into aria2c and Strata's --alias.
+ *
+ * `contextTokens` is the window an admin captured for that model. It reaches
+ * Strata as RENTAL_CONTEXT (--context and the slot layout both read it), which
+ * is the only way that capture affects what the instance actually serves.
  */
 export async function createInstance(
   clusterId: string,
   apiKey: string,
   userId: string,
-  opts?: { hfRepo?: string | null; modelName?: string | null; modelFiles?: string[] },
+  opts?: {
+    hfRepo?: string | null;
+    modelName?: string | null;
+    modelFiles?: string[];
+    contextTokens?: number | null;
+  },
 ): Promise<number> {
   // The rental rents the SAME offer the rate source priced when the market
   // has one (selectLiveOffer). A rentable-but-unpriced offer is still
@@ -197,6 +206,12 @@ export async function createInstance(
   const perModel = opts?.hfRepo
     ? `export HF_REPO=${JSON.stringify(opts.hfRepo)} MODEL_NAME=${JSON.stringify(opts.modelName ?? opts.hfRepo)} MODEL_FILES=${JSON.stringify((opts.modelFiles ?? []).join(" "))}\n`
     : "";
+  // RENTAL_CONTEXT must be exported before ONSTARTUP_SCRIPT runs, or Strata
+  // sizes the window from the script's own fallback instead of the model row.
+  const perContext =
+    opts?.contextTokens && opts.contextTokens > 0
+      ? `export RENTAL_CONTEXT=${JSON.stringify(String(Math.floor(opts.contextTokens)))}\n`
+      : "";
   const res = (await vast(`/asks/${best.id}/`, "PUT", {
     client_id: "me",
     image: TEMPLATE_IMAGE,
@@ -205,7 +220,7 @@ export async function createInstance(
     disk: DISK_GB * 1.0,
     label: `proxyagent-${userId.slice(0, 24)}`,
     extra: null,
-    onstart: `export API_KEY=${JSON.stringify(apiKey)}\n${perModel}${ONSTARTUP_SCRIPT}\n`,
+    onstart: `export API_KEY=${JSON.stringify(apiKey)}\n${perModel}${perContext}${ONSTARTUP_SCRIPT}\n`,
     image_login: null,
     python_utf8: false,
     lang_utf8: false,

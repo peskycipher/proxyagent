@@ -24,6 +24,8 @@ export interface RentalPort {
     hfRepo: string | null;
     modelName: string | null;
     modelFiles: string[];
+    /** The window the offered model captured; null keeps the launch fallback. */
+    contextTokens: number | null;
   }): Promise<number>;
   /** Provider view of an instance. */
   inspect(instanceId: number): Promise<{

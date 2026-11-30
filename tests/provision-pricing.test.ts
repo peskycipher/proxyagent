@@ -182,3 +182,57 @@ describe("the modal payload keeps the field name its consumer reads", () => {
     expect(modal).toMatch(/usdCents/);
   });
 });
+
+describe("the offered model's captured context reaches the rental launch", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    process.env.VAST_API_KEY = "test-key";
+  });
+
+  /** Captures the `onstart` the create call PUTs, and answers with an id. */
+  async function onstartFor(
+    opts?: Parameters<Awaited<ReturnType<typeof fresh>>["createInstance"]>[3],
+  ): Promise<string> {
+    let onstart = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown, init?: { body?: string }) => {
+        const url = String(input);
+        if (url.includes("/bundles/")) {
+          return bundlesOf([{ id: 30, rentable: 1, reliability2: 0.99, dph_total: 2 }]);
+        }
+        if (url.includes("/asks/30/")) {
+          onstart = String(JSON.parse(init?.body ?? "{}").onstart ?? "");
+          return new Response(JSON.stringify({ new_contract: 778 }), { status: 200 });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      }),
+    );
+    const m = await fresh();
+    await m.createInstance("rtx4090x4", "k1", "u1", opts);
+    return onstart;
+  }
+
+  it("exports RENTAL_CONTEXT before the onstart script runs", async () => {
+    // Without this the launch served 262144 whatever the model row said, so an
+    // admin's smaller capture still paid for — and declared — the full window.
+    const onstart = await onstartFor({
+      hfRepo: "owner/model",
+      modelName: "Served",
+      modelFiles: [],
+      contextTokens: 8192,
+    });
+    const exportAt = onstart.indexOf("export RENTAL_CONTEXT=");
+    const launchAt = onstart.indexOf("./setup.sh");
+    expect(exportAt).toBeGreaterThan(-1);
+    expect(launchAt).toBeGreaterThan(exportAt);
+    expect(onstart).toContain('export RENTAL_CONTEXT="8192"');
+  });
+
+  it("leaves the launch fallback alone when the model captured no context", async () => {
+    const onstart = await onstartFor();
+    expect(onstart).not.toContain("export RENTAL_CONTEXT=");
+    expect(onstart).toContain('RENTAL_CONTEXT="${RENTAL_CONTEXT:-262144}"');
+  });
+});
+

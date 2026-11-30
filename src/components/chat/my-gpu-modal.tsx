@@ -59,7 +59,13 @@ interface Options {
   coins: string[];
 }
 
-const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+/** `costHrUsd` arrives in DOLLARS (/api/gpu/options divides rateCents by 100),
+ *  unlike pack cents — format it directly, never through usd(). */
+const usdHr = (dollars: number) => `$${dollars.toFixed(2)}`;
+
+/** Warn once the pack has under this much paid time left (five minutes); the
+ *  modal polls every 10 s, so the notice appears well before the teardown. */
+const TEARDOWN_WARN_SECONDS = 300;
 
 export default function MyGpuModal({ onClose }: { onClose: () => void }) {
   const [opts, setOpts] = useState<Options | null>(null);
@@ -218,7 +224,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       {c.costHrUsd === null ? (
                         <span className="error">Price unavailable</span>
                       ) : (
-                        `${usd(c.costHrUsd)}/h`
+                        `${usdHr(c.costHrUsd)}/h`
                       )}
                     </span>
                     <span className="muted" style={{ flex: 1 }}>{c.note}</span>
@@ -237,9 +243,12 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                       {quoteUnavailable ? (
                         <span className="error">Price unavailable</span>
                       ) : (
-                        `${usd(cluster.costHrUsd as number)}/h`
+                        `${usdHr(cluster.costHrUsd as number)}/h`
                       )}{" "}
                       · paid time left: {fmt(balance)}
+                      {balance > 0 && cluster.costHrUsd
+                        ? ` (${usdHr(cluster.costHrUsd)}/h · runs out after ${Math.floor(balance / 3600)}h, then tears down)`
+                        : ""}
                     </span>
                   </div>
                   <button type="button" className="btn" onClick={() => setShowBuy((s) => !s)}>
@@ -262,6 +271,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                         coins={opts.coins}
                         clusterId={cluster.id}
                         modelId={modelId || undefined}
+                        offerAutoRent={!rentedHere}
                         onBalanceUpdate={() => void refresh()}
                       />
                     )}
@@ -269,6 +279,18 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                 )}
 
                 {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}
+
+                {rentedHere && pod && pod.state === "running" && balance > 0 && (
+                  // The tick destroys the instance the moment the pack hits zero,
+                  // and it bills while idle too. Say so while there is still time
+                  // to top up, rather than letting it vanish under a live chat.
+                  balance <= TEARDOWN_WARN_SECONDS ? (
+                    <div className="error" style={{ marginTop: 12 }}>
+                      {fmt(balance)} of paid time left — buy more now or the instance is
+                      destroyed automatically, ending chats served by it.
+                    </div>
+                  ) : null
+                )}
 
                 <div style={{ marginTop: 16, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   {rentedHere && pod ? (
@@ -306,7 +328,7 @@ export default function MyGpuModal({ onClose }: { onClose: () => void }) {
                             : quoteUnavailable
                               ? /* the rate can't be stated — the label drops it */
                                 "Start instance"
-                              : `Start instance — ${usd(cluster!.costHrUsd as number)}/h of paid time`}
+                              : `Start instance — ${usdHr(cluster!.costHrUsd as number)}/h of paid time`}
                       </button>
                       <span className="muted">
                         {quoteUnavailable

@@ -34,7 +34,6 @@ export interface GpuModel {
   id: string;
   /** The name llama-server/Strata serves (--alias); must match LLAMA_MODEL_ID sent to it. */
   name: string;
-  contextWindow: number;
   clusters: string[];
 }
 
@@ -63,7 +62,6 @@ export const MODELS: readonly GpuModel[] = [
   {
     id: "qwen3.8-flash-next",
     name: "Qwen3.8-Flash-Next Abliterated Uncensored Turbo Brilliance",
-    contextWindow: 262144,
     clusters: CLUSTERS.map((c) => c.id),
   },
 ];

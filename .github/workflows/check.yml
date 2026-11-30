@@ -1,0 +1,29 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # better-sqlite3 ships prebuilt binaries per Node ABI; 24 matches the
+          # dev machine, so the native module loads without a compile step.
+          node-version: "24"
+          cache: npm
+
+      - run: npm ci
+
+      # The repo had 300+ tests and a strict compiler with nothing invoking
+      # either. Typecheck first: it is seconds, and it catches dead code and
+      # broken contracts before the suite spends minutes.
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Tests
+        run: npm test

@@ -26,6 +26,8 @@ import { balanceSeconds, debit } from "@/lib/credits";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
 import { newId, type Db } from "@/lib/db";
+import { dedicatedTarget, type DedicatedTarget } from "@/lib/gpu/lifecycle";
+import { gpuControl } from "@/lib/gpu/control";
 
 export type BilledSource = "chat" | "llamaproxy";
 
@@ -226,4 +228,79 @@ export class BilledStream {
       });
     }
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// The billed-request module
+// ---------------------------------------------------------------------------
+
+export interface BilledRequest {
+  /** Where the model call goes: the user's rental, or the shared backend. */
+  gpu: DedicatedTarget | null;
+  /** The audit thread this request persists into. */
+  chatId: string;
+  /** The stream lifecycle: meter, stop-loss, heartbeat, teardown. */
+  stream: BilledStream;
+  /** Persist the assistant row and run the caller's bookkeeping, once. */
+  cleanup: (finalize?: (billed: number) => void | Promise<void>) => Promise<void>;
+}
+
+export interface OpenBilledRequestOpts {
+  source: BilledSource;
+  userId: string;
+  /** Ledger reference, e.g. "chat:<id>" or "llamaproxy:<id>". */
+  debitRef: (chatId: string) => string;
+  /**
+   * Resolve the audit thread before the gate, or create it after. The chat
+   * route knows its thread up front; the llama-ui proxy creates one per
+   * completion, so it passes `null` and receives the new id.
+   */
+  chatId: string | null;
+  /** Create the thread (and any prompt row). Runs only when chatId is null. */
+  openThread?: () => Promise<string>;
+}
+
+/**
+ * Open a billed request: pick the target, take the lock and the credit gate,
+ * create the audit thread when the caller has none, and build the stream with
+ * the same teardown every route uses.
+ *
+ * Returns the caller's refusal response unchanged when the gate refuses, so a
+ * route cannot accidentally turn a 429 or 402 into a 200.
+ */
+export async function openBilledRequest(
+  opts: OpenBilledRequestOpts,
+): Promise<BilledRequest | Response> {
+  const gpu = await dedicatedTarget(opts.userId);
+  const gate = await billedStreamGate(opts.source, opts.userId, gpu?.balanceSeconds);
+  if (gate instanceof Response) return gate;
+
+  const chatId = opts.chatId ?? (await opts.openThread?.());
+  if (!chatId) throw new Error("billed request needs a chat id or an openThread");
+
+  const stream = new BilledStream({
+    source: opts.source,
+    userId: opts.userId,
+    chatId,
+    balance: gate.balance,
+    debitRef: opts.debitRef(chatId),
+    lease: gate.lease,
+    // Dedicated: uptime is billed by the rental clock, so the stream only
+    // meters (stop-loss and audit) and keeps the idle deadline alive.
+    noDebit: !!gpu,
+    onHeartbeat: gpu ? () => gpuControl.touch(opts.userId) : undefined,
+  });
+
+  // Register the stream with the pod controller for the whole request,
+  // including warmup, so the shared backend cannot idle-stop mid-stream. A
+  // dedicated rental has its own clock, and must not hold the shared pod warm
+  // for a user who is not using it.
+  if (gpu) gpuControl.touch(opts.userId);
+  else beginModelStream(opts.userId);
+
+  const cleanup = (finalize?: (billed: number) => void | Promise<void>) =>
+    stream.cleanup(finalize);
+
+  return { gpu, chatId, stream, cleanup };
 }

@@ -105,3 +105,52 @@ describe("BilledStream cleanup", () => {
     expect(bs.aborter.signal.aborted).toBe(true);
   });
 });
+describe("openBilledRequest (the module behind both stream routes)", () => {
+  it("refuses a second stream on the same account across routes", async () => {
+    const m = await fresh();
+    const uid = await m.createUser("br1@example.com", "password123");
+    await m.credit(uid, 100, "purchase:t");
+
+    // One route opens a billed request…
+    const first = await m.openBilledRequest({
+      source: "chat",
+      userId: uid,
+      chatId: "chat_a",
+      debitRef: (id) => `chat:${id}`,
+    });
+    expect(first).not.toBeInstanceOf(Response);
+
+    // …and the other route is refused by the same lock, not its own.
+    const second = await m.openBilledRequest({
+      source: "llamaproxy",
+      userId: uid,
+      chatId: null,
+      debitRef: (id) => `llamaproxy:${id}`,
+      openThread: async () => "chat_b",
+    });
+    expect(second).toBeInstanceOf(Response);
+    expect((second as Response).status).toBe(429);
+
+    await (first as { cleanup: () => Promise<void> }).cleanup();
+  });
+
+  it("creates the audit thread only after the gate admits the request", async () => {
+    const m = await fresh();
+    const uid = await m.createUser("br2@example.com", "password123");
+    // No credits: the gate refuses, so the thread callback must never run.
+    let opened = 0;
+    const res = await m.openBilledRequest({
+      source: "llamaproxy",
+      userId: uid,
+      chatId: null,
+      debitRef: (id) => `llamaproxy:${id}`,
+      openThread: async () => {
+        opened += 1;
+        return "chat_should_not_exist";
+      },
+    });
+    expect(res).toBeInstanceOf(Response);
+    expect((res as Response).status).toBe(402);
+    expect(opened).toBe(0);
+  });
+});

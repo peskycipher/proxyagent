@@ -1,21 +1,13 @@
 import { z } from "zod";
 import { requireUser, unauthorized } from "@/lib/route-session";
 import { balanceSeconds } from "@/lib/credits";
+import { ensureModelUp, modelChat, touchModelActivity } from "@/lib/inference";
 import {
-  ensureModelUp,
-  modelChat,
-  touchModelActivity,
-  beginModelStream,
-} from "@/lib/inference";
-import {
-  billedStreamGate,
-  BilledStream,
   openAiSseDelta,
+  openBilledRequest,
   persistAssistantMessage,
 } from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
-import { dedicatedTarget } from "@/lib/gpu/lifecycle";
-import { gpuControl } from "@/lib/gpu/control";
 import { gpuBalance } from "@/lib/gpu/store";
 import { historyBudgets, trimHistory } from "@/lib/chat/chat-history";
 import { logger } from "@/lib/logger";
@@ -37,19 +29,6 @@ export async function POST(req: Request) {
     return Response.json({ error: "invalid request" }, { status: 400 });
   }
   const { chatId, message } = parsed.data;
-
-  // Dedicated rental wins: a running personal instance is the chat target
-  // and its gpu_balances are the gate (uptime is billed by the user-pod
-  // clock, so the stream itself debits nothing). No instance → shared pod.
-  const gpu = await dedicatedTarget(userId);
-
-  // One stream at a time per account (chat_locks TTL row — no parallel
-  // double-burn of credits, across instances and after crashes) plus a
-  // paid-credit gate; shared with /llama-ui (lib/chat/billed-stream.ts).
-  const gate = await billedStreamGate("chat", userId, gpu?.balanceSeconds);
-  if (gate instanceof Response) return gate;
-  const balance = gate.balance;
-  const lease = gate.lease;
 
   const db = await getDb();
   const chatRow = chatId
@@ -99,21 +78,17 @@ export async function POST(req: Request) {
   );
 
   const encoder = new TextEncoder();
-  // Lifecycle (stop-loss abort, lock/lease heartbeat, metered debit, page-clock
-  // resume, lock release) lives in lib/chat/billed-stream.ts; this route supplies
-  // the transcript persistence and SSE protocol via the finalize callback.
-  const bs = new BilledStream({
+  // Target, lock, credit gate, and stream lifecycle are the billed-request
+  // module's job; this route supplies only the audit persistence and the SSE
+  // protocol via the finalize callback.
+  const request = await openBilledRequest({
     source: "chat",
     userId,
     chatId: effectiveChatId,
-    balance,
-    debitRef: `chat:${effectiveChatId}`,
-    lease,
-    // Dedicated: meter only (stop-loss + transcript audit) — the rental
-    // clock already bills these seconds; heartbeat keeps the idle deadline.
-    noDebit: !!gpu,
-    onHeartbeat: gpu ? () => gpuControl.touch(userId) : undefined,
+    debitRef: (id) => `chat:${id}`,
   });
+  if (request instanceof Response) return request;
+  const { gpu, stream: bs, cleanup: streamCleanup } = request;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (event: string, data: unknown) => {
@@ -126,7 +101,7 @@ export async function POST(req: Request) {
       let sentThinking = false; // one "thinking" status per reasoning burst
 
       const cleanup = async () => {
-        await bs.cleanup(async (billed) => {
+        await streamCleanup(async (billed) => {
           await persistAssistantMessage(
             db,
             effectiveChatId,
@@ -156,12 +131,6 @@ export async function POST(req: Request) {
       };
 
       try {
-        // Register the stream with the pod controller (idle-stop lease) for
-        // the whole request, including warmup. A dedicated rental has its own
-        // controller — and must not hold the shared pod warm for nobody.
-        if (!gpu) beginModelStream(userId);
-        else gpuControl.touch(userId); // rental idle deadline extends now
-
         // 1) Model warmup with live status events (pod start can take minutes).
         //     A dedicated instance is already up — no warmup poll.
         if (!gpu) {

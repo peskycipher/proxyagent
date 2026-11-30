@@ -20,8 +20,11 @@ afterEach(() => {
   vi.resetModules();
 });
 
+/** The database handle `fresh()` returns; named so helpers do not couple to it. */
+type TestDb = import("@/lib/db").Db;
+
 /** Replay the migration list, as a redeploy does on a warm database. */
-async function replay(db: Awaited<ReturnType<typeof fresh>>["db"], migrations: readonly string[]) {
+async function replay(db: TestDb, migrations: readonly string[]) {
   for (const sql of migrations) await db.run(sql).catch(() => undefined);
 }
 

@@ -14,8 +14,11 @@ async function fresh() {
   return { db, users, lock };
 }
 
+/** The database module `fresh()` returns, named so helpers do not couple to it. */
+type DbModule = typeof import("@/lib/db");
+
 /** Age the lock row past its TTL to simulate a crashed holder. */
-async function expire(db: Awaited<ReturnType<typeof fresh>>["db"], uid: string) {
+async function expire(db: DbModule, uid: string) {
   await (await db.getDb()).run(
     "UPDATE chat_locks SET expires_at = ? WHERE user_id = ?",
     Date.now() - 1,

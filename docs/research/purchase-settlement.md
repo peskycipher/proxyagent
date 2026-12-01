@@ -126,7 +126,8 @@ Expiry is asymmetric. Polling a pending BTCPay purchase does expire it when the 
 
 ## 9. Open questions
 
-- **BTCPay store settings are deployment state.** The store's speed policy and payment tolerance decide whether `Settled` means zero, one, or six XMR confirmations. Confirm them in the pay-server store before treating `Settled` as final. This note cannot read them.
+- **BTCPay store settings are deployment state.** The store's speed policy and payment tolerance decide whether `Settled` means zero, one, or six XMR confirmations. Confirm them in the pay-server store before treating `Settled` as final. `scripts/btcpay-store.sh` prints both, and routes an onion `BTCPAY_URL` through Tor.
+- **The BTCPay server is only reachable over Tor.** The Worker runtime cannot open a Tor circuit: `workerd` has no SOCKS client, and a `.onion` name has no public DNS record. Measured 2026-12-01: a live onion answered HTTP 200 through Tor's SOCKS port, the same name failed plain DNS, and a Node `fetch(url, { proxy })` option was ignored and went out on clearnet. So the deployed app must call a relay on the Tor side. `btcpayConfig()` refuses an onion base URL rather than failing at the first purchase.
 - **Merchant-marked settlement.** `InvoiceSettled` also fires for `MarkedCompleted` with `manuallyMarked: true`. Crediting is intended there, but the payload does not distinguish it from an automatic settlement unless the field is read.
 - **CryptAPI reorgs.** The docs say a confirmed webhook is "verified by blockchain" and carry `confirmations`, but do not state whether a confirmed payment can later be reorged. Treat credit as final.
 - **Reconcile-time conversion.** When the logged `request_url` carries no convert data, `src/lib/reconcile.ts:108-110` converts the coin amount at the current rate, not the rate at payment time. The size of that gap is unmeasured.

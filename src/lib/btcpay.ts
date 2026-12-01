@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { logger } from "@/lib/logger";
 
 /**
  * BTCPay Server Greenfield API, used for the coins its store accepts (XMR via
@@ -11,8 +12,18 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  * An invoice is the charge: BTCPay prices it in the store currency, and the
  * payment method answers with the deposit address and the exact crypto amount.
  *
+ * Transport. The BTCPay server is reachable only over Tor, at its onion
+ * address. The Worker runtime cannot open a Tor circuit: workerd has no SOCKS
+ * client and cannot resolve a `.onion` name. The deployed app therefore talks
+ * to a relay on the Tor side (BTCPAY_URL is the relay's https endpoint), and the
+ * relay forwards to the onion. Local tooling calls the onion directly through
+ * Tor; see scripts/btcpay-store.sh.
+ *
+ * Config refuses an onion base URL in a runtime that cannot reach it, so a
+ * misconfiguration fails at startup instead of at the first purchase.
+ *
  * Env:
- *   BTCPAY_URL        base URL, e.g. https://pay.proxyagent.rent
+ *   BTCPAY_URL        the Tor-side relay, e.g. https://btcpay-relay.example
  *   BTCPAY_STORE_ID   store id (not the store name)
  *   BTCPAY_API_KEY    API key with btcpay.store.cancreateinvoice +
  *                     btcpay.store.canviewinvoices
@@ -25,12 +36,35 @@ export interface BtcpayConfig {
   apiKey: string;
 }
 
-/** Config when this deployment can create BTCPay invoices, else null. */
+/** True when the URL names a Tor hidden service. */
+export function isOnionUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname.endsWith(".onion");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Config when this deployment can create BTCPay invoices, else null.
+ *
+ * An onion base URL is treated as unconfigured: this module runs where no Tor
+ * client exists, so accepting it would fail at the first request. Returning
+ * null hides XMR from the picker instead of throwing, because a bad
+ * BTCPAY_URL must not take down the coin list for every other coin. The relay
+ * URL goes here; the onion belongs in the relay's config.
+ */
 export function btcpayConfig(): BtcpayConfig | null {
   const baseUrl = (process.env.BTCPAY_URL || "").replace(/\/$/, "");
   const storeId = process.env.BTCPAY_STORE_ID;
   const apiKey = process.env.BTCPAY_API_KEY;
   if (!baseUrl || !storeId || !apiKey) return null;
+  if (isOnionUrl(baseUrl)) {
+    logger.error("BTCPAY_URL is a .onion address; this runtime cannot reach Tor", {
+      hint: "point BTCPAY_URL at the Tor-side relay",
+    });
+    return null;
+  }
   return { baseUrl, storeId, apiKey };
 }
 

@@ -5,6 +5,7 @@ import {
   amountFromSmallestUnit,
   btcpayConfig,
   createInvoice,
+  isOnionUrl,
   invoicePaymentMethods,
   invoiceStatus,
   verifyBtcpaySignature,
@@ -41,6 +42,35 @@ describe("BTCPay configuration", () => {
 
   it("names XMR as the BTCPay coin", () => {
     expect([...BTCPAY_COINS]).toEqual(["xmr"]);
+  });
+});
+
+describe("BTCPay transport", () => {
+  const ONION = "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion";
+
+  it("detects an onion base URL", () => {
+    expect(isOnionUrl(ONION)).toBe(true);
+    expect(isOnionUrl("https://pay.proxyagent.rent")).toBe(false);
+    expect(isOnionUrl("not a url")).toBe(false);
+  });
+
+  it("treats an onion base URL as unconfigured so XMR hides", () => {
+    // The Worker runtime has no Tor client, so an onion here can never work.
+    // Returning null hides XMR rather than throwing into the coin list, which
+    // every other coin shares.
+    setBtcpayEnv({ BTCPAY_URL: ONION });
+    expect(btcpayConfig()).toBeNull();
+  });
+
+  it("keeps XMR out of the coin list when BTCPAY_URL is an onion", async () => {
+    setBtcpayEnv({ BTCPAY_URL: ONION });
+    const { purchasableCoins } = await import("@/lib/gateway");
+    expect(purchasableCoins()).not.toContain("xmr");
+  });
+
+  it("accepts a Tor-side relay URL", () => {
+    setBtcpayEnv({ BTCPAY_URL: "https://btcpay-relay.example/" });
+    expect(btcpayConfig()?.baseUrl).toBe("https://btcpay-relay.example");
   });
 });
 

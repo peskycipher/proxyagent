@@ -1,18 +1,18 @@
 # proxy-agent
 
-Metered, uncensored LLM chat service. Next.js App Router + SQLite + CryptAPI crypto payments, proxying to a llama.cpp `llama-server` served by Modal (`qwen38`, scale-to-zero on Modal's side).
+Metered, uncensored LLM chat service. Next.js App Router + SQLite + CryptAPI crypto payments, proxying to Strata serving the Qwen3.8-Flash-Next GGUF on Modal (`qwen38`, scale-to-zero on Modal's side).
 
 ## How it works
 
 - **Auth**: email+password (scrypt), Auth.js (next-auth v5) JWT sessions. `/chat` and `/portal` require login.
 - **Billing**: prepaid time-credit balance in seconds. Every chat request debits actual wall-clock model time (min 1s), atomically, with an append-only audit ledger. Per-user lock — no parallel streams on one account.
-- **Pricing**: $6.13/h (Modal H200 $4.54/h + 35% margin; see `src/lib/pricing.ts`). Blocks: 1h $6.13 · 3h $17.47 (−5%) · 6h $33.10 (−10%) · 12h $62.53 (−15%) · 24h $117.70 (−20%) · 72h $331.02 (−25%) · 120h $514.92 (−30%). Time is the only thing sold.
+- **Pricing**: $4.10/h (Modal RTX-PRO-6000 $3.03/h + 35% margin; see `src/lib/pricing.ts`). Blocks: 1h $4.10 · 3h $11.69 (−5%) · 6h $22.14 (−10%) · 12h $41.82 (−15%) · 24h $78.72 (−20%) · 72h $221.40 (−25%) · 120h $344.40 (−30%). Time is the only thing sold.
 - **Payments**: two rails, one purchase flow.
   - CryptAPI pays every coin with a `CRYPTAPI_WALLETS_<TICKER>` wallet. `POST /api/purchases` creates a pending purchase and address; the signed webhook at `/api/webhooks/gateway/<GATEWAY_WEBHOOK_SECRET>` confirms and credits.
-  - BTCPay Server pays XMR through its Monero plugin. The purchase creates an invoice, and the store's webhook at `/api/webhooks/btcpay` (HMAC `BTCPay-Sig`) credits it. XMR appears in the coin picker only when `BTCPAY_API_KEY` is set.
+  - BTCPay Server pays XMR through its Monero plugin. The purchase creates an invoice, and the store's webhook at `/api/webhooks/btcpay` (HMAC `BTCPay-Sig`) credits it. XMR appears in the coin picker only when `BTCPAY_API_KEY` is set. The BTCPay server is reachable only over Tor: set `BTCPAY_URL` to the Tor-side relay that forwards to its onion, because the Worker runtime cannot open a Tor circuit itself.
   - Underpayments (vs block price, 2% tolerance) are marked `underpaid` and not credited.
 - **Profile & accounts**: avatar (uploaded picture, or the linked Google/GitHub account's photo as fallback), optional public username, and linked OAuth accounts (verified-email gated; link/unlink from profile settings). Light/dark theme, persisted.
-- **Backend**: Modal is the only inference backend. Its app scales to zero itself, so there is no instance lifecycle to run; the app polls llama-server `/health` before the first token.
+- **Backend**: Modal is the only inference backend, running Strata (`scripts/modal/qwen38_strata.py`). Its app scales to zero itself, so there is no instance lifecycle to run; the app polls `/health` until the weights are loaded before the first token.
 - **Security**: the model URL, API key, and gateway secret are server-side only; webhook RSA-SHA256 signature verified; credits never float (integer seconds); balance can never go negative (transactional debit).
 
 ## Setup

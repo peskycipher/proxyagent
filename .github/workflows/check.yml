@@ -29,7 +29,12 @@ jobs:
       # either. Typecheck first: it is seconds, and it catches dead code and
       # broken contracts before the suite spends minutes.
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: npm run typecheck
+
+      # Lint catches the hook-dependency and raw-<img> mistakes the compiler
+      # cannot see. It runs before the suite because it is the faster signal.
+      - name: Lint
+        run: npm run lint
 
       - name: Tests
         run: npm test

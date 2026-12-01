@@ -32,19 +32,27 @@ Grep-based assertions over `src/` are reserved for generated artefacts whose tex
 
 `tests/no-source-grep.test.ts` enforces this. It fails on any test that reads a `src/` file, and its allowlist takes a generated artefact as the reason. Add an entry only for that case.
 
-## 3. Vocabulary: module, interface, implementation, depth, seam, adapter, leverage, locality
+## 3. The linter is the rule
+
+`npm run lint` runs `eslint .` with the Next.js config. It fails on a dead `eslint-disable` directive (`linterOptions.reportUnusedDisableDirectives`), so a suppression must still suppress something.
+
+`eslint.config.mjs` carries every exception with the reason beside it. Add a scoped rule override there, not a comment at the call site, and say why the pattern is correct.
+
+TypeScript is pinned twice on purpose. `typescript` aliases `@typescript/typescript6` so `typescript-eslint` can load its API, and `@typescript/native` provides the TypeScript 7 `tsc` that `npm run typecheck` uses. Remove either and one of lint or typecheck stops working.
+
+## 4. Vocabulary: module, interface, implementation, depth, seam, adapter, leverage, locality
 
 The domain terms live in `GLOSSARY.md`; the design terms come from the `codebase-design` skill and are used in issue text, commit messages, code comments, and review.
 
 Never substitute *component*, *service*, or *unit* for **module**; *API* or *signature* for **interface**; *boundary* for **seam**. The words are the point: a comment saying "the component holds the policy" describes a different thing from one saying "the module holds the policy behind a seam".
 
-## 4. A defect fix names the code path that produced it
+## 5. A defect fix names the code path that produced it
 
 When a change fixes a defect, the commit and the ticket say where the wrong value came from, not only what it should have been. "The projection multiplied an already-total figure" is reviewable; "fixed VRAM display" is not.
 
 If the same defect shape appears twice in one branch, say so and fix both. Two identical failures in one change mean the first fix addressed a symptom.
 
-## 5. Copy that describes money or destruction states the mechanism
+## 6. Copy that describes money or destruction states the mechanism
 
 A user deciding whether to buy or to keep using something needs to know what will happen, not how it will feel.
 

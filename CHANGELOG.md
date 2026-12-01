@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`npm run deploy` failed on the Durable Object migrations.** `7316a0c` removed the `v1`/`v2` declarations that created `PodController` and `UserPodController` while keeping `v3`, which deletes them. Wrangler replays the list from empty during `getPlatformProxy`, so the build aborted with "Cannot apply deleted_classes migration to non-existent class PodController". The history is restored; v1 and v2 are already applied on the deployed worker, so the replay is a no-op there.
+
 - Login form: `?next=` is validated to path-form only (`src/lib/safe-next.ts`) before use in `router.push` and OAuth `callbackUrl`, closing a post-auth open redirect (absolute/protocol-relative URLs fall back to `/portal`).
 
 - **Payments (CryptAPI best-practice gaps closed)**

@@ -21,9 +21,20 @@
       "destination_address": "payments@proxyagent.rent"
     }
   ],
-  // The PodController and UserPodController classes are gone (Modal scales
-  // itself); this migration retires them on the deployed worker.
+  // Durable Object migration history. Wrangler replays this list from empty on
+  // every build, so a `deleted_classes` entry is only valid if the list also
+  // contains the `new_sqlite_classes` that created the class. v1 and v2 stay
+  // here for that reason; they are already applied on the deployed worker.
+  // The classes themselves are gone (Modal scales itself); v3 retires them.
   "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PodController"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["UserPodController"]
+    },
     {
       "tag": "v3",
       "deleted_classes": ["PodController", "UserPodController"]

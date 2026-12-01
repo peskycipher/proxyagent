@@ -30,6 +30,8 @@ If the mutation is awkward to perform, the test is reaching past the interface. 
 
 Grep-based assertions over `src/` are reserved for generated artefacts whose text *is* the product (a shell script shipped to a provider, an SQL string). Everywhere else, call the module and assert what it returns.
 
+`tests/no-source-grep.test.ts` enforces this. It fails on any test that reads a `src/` file, and its allowlist takes a generated artefact as the reason. Add an entry only for that case.
+
 ## 3. Vocabulary: module, interface, implementation, depth, seam, adapter, leverage, locality
 
 The domain terms live in `GLOSSARY.md`; the design terms come from the `codebase-design` skill and are used in issue text, commit messages, code comments, and review.

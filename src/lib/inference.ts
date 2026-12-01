@@ -16,11 +16,18 @@ export function llamaBase(): string {
   return (process.env.LLAMA_SERVER_URL || "").replace(/\/$/, "");
 }
 
+/**
+ * Authorization for the model backend: the one place the llama-server
+ * --api-key (LLAMA_API_KEY) becomes a bearer header. Empty when the key is
+ * unset, so an unauthenticated backend receives no auth header at all.
+ */
+export function llamaAuthHeaders(): Record<string, string> {
+  const key = process.env.LLAMA_API_KEY;
+  return key ? { authorization: `Bearer ${key}` } : {};
+}
+
 function llamaHeaders(): Record<string, string> {
-  return {
-    "content-type": "application/json",
-    ...(process.env.LLAMA_API_KEY ? { Authorization: `Bearer ${process.env.LLAMA_API_KEY}` } : {}),
-  };
+  return { "content-type": "application/json", ...llamaAuthHeaders() };
 }
 
 /** llama.cpp llama-server health check at the configured base. */
@@ -29,7 +36,7 @@ export async function llamaHealthy(): Promise<boolean> {
   if (!base) return false;
   try {
     const res = await fetch(`${base}/health`, {
-      headers: process.env.LLAMA_API_KEY ? { Authorization: `Bearer ${process.env.LLAMA_API_KEY}` } : {},
+      headers: llamaAuthHeaders(),
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return false;

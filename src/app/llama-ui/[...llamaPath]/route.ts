@@ -1,12 +1,12 @@
 import { requireUser, unauthorized } from "@/lib/route-session";
 import {
-  openAiSseDelta,
   openBilledRequest,
   persistAssistantMessage,
+  pipeOpenAiSse,
 } from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
 import { track } from "@/lib/telemetry";
-import { llamaBase } from "@/lib/inference";
+import { llamaAuthHeaders, llamaBase } from "@/lib/inference";
 
 /**
  * OpenAI-compatible proxy in front of llama-server for the mirrored llama.cpp
@@ -20,25 +20,14 @@ import { llamaBase } from "@/lib/inference";
  * free model access — every request is gated exactly like /api/chat.
  */
 
-/** The llama-server --api-key, injected server-side (never sent to browsers). */
-function upstreamKey(): string {
-  return process.env.LLAMA_API_KEY ?? "";
-}
-
 const up = async (path: string, init?: RequestInit): Promise<Response> => {
   const base = await llamaBase();
   return fetch(`${base}/${path}`, init);
 };
 
-const upstreamAuth = async (
+const upstreamAuth = (
   extra?: Record<string, string>,
-): Promise<Record<string, string>> => {
-  const key = upstreamKey();
-  return {
-    authorization: `Bearer ${key}`,
-    ...(extra ?? {}),
-  };
-};
+): Record<string, string> => ({ ...llamaAuthHeaders(), ...(extra ?? {}) });
 
 /** Authenticated 1:1 passthrough for non-billing endpoints (props, models, tokenize…). */
 async function passthrough(
@@ -46,10 +35,10 @@ async function passthrough(
   llamaPath: string,
   method: string,
 ): Promise<Response> {
-  const init: RequestInit = { method, headers: await upstreamAuth() };
+  const init: RequestInit = { method, headers: upstreamAuth() };
   if (method !== "GET" && method !== "HEAD") {
     init.body = await request.arrayBuffer();
-    init.headers = await upstreamAuth({
+    init.headers = upstreamAuth({
       "content-type": request.headers.get("content-type") ?? "application/json",
     });
   }
@@ -181,9 +170,8 @@ async function proxyBillingCompletion(
   const { chatId, stream: bs, cleanup } = request_;
 
   const startedAt = Date.now();
-  let assistantContent = "";
 
-  const finish = async () => {
+  const finish = async (assistantContent: string) => {
     await cleanup(async (billed) => {
       await persistAssistantMessage(
         db,
@@ -201,7 +189,7 @@ async function proxyBillingCompletion(
   };
 
   const base = llamaBase();
-  const headers = await upstreamAuth({ "content-type": "application/json" });
+  const headers = upstreamAuth({ "content-type": "application/json" });
   const upstream = await fetch(`${base}/${llamaPath}`, {
     method: "POST",
     headers,
@@ -214,31 +202,25 @@ async function proxyBillingCompletion(
       "app.chat.id": chatId,
       "app.upstream_status": upstream.status,
     });
-    await finish(); // no meter yet — teardown only
+    await finish(""); // no meter yet — teardown only
     return new Response(upstream.body, {
       status: upstream.status,
       headers: passthroughHeaders(upstream),
     });
   }
 
-  const decoder = new TextDecoder();
-  const passthroughStream = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      bs.startMetering(); // no-op after the first chunk; freezes the page-open meter
-      // Collect assistant text for the audit row while passing bytes through.
-      const text = decoder.decode(chunk, { stream: true });
-      for (const line of text.split("\n")) {
-        const delta = openAiSseDelta(line)?.content;
-        if (delta) assistantContent += delta;
-      }
-      controller.enqueue(chunk);
-    },
-    flush() {
-      void finish();
-    },
+  // The pump owns SSE parsing and content capture; it hands back the same
+  // bytes untouched (the WebUI is a native OpenAI SSE client) and resolves
+  // the captured assistant text once the body ends or the read fails. That
+  // promise is the teardown trigger, so billing runs exactly once per stream
+  // and only after the final delta has been captured.
+  const { stream: piped, content } = pipeOpenAiSse(upstream.body, {
+    signal: bs.aborter.signal,
+    onChunk: () => bs.startMetering(), // no-op after the first chunk
   });
+  void content.then((assistantContent) => finish(assistantContent));
 
-  return new Response(upstream.body.pipeThrough(passthroughStream), {
+  return new Response(piped, {
     headers: {
       "content-type":
         upstream.headers.get("content-type") ?? "text/event-stream",

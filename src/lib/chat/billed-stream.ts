@@ -3,9 +3,10 @@
  * proxy: per-account chat lock, balance gate, stop-loss abort capped at the
  * pre-stream balance, lock heartbeat, and the once-guarded teardown —
  * meter, debit of real usage, unfreeze the page-open clock, route finalize,
- * release the lock. Route-specific parts (transcript persistence, SSE
- * events, stream parsing) stay in the routes, except the two shared helpers
- * this module exports (openAiSseDelta, persistAssistantMessage); the
+ * release the lock. The upstream stream is read by one shared pump here
+ * (pumpOpenAiSse, and its byte-forwarding twin pipeOpenAiSse), so the delta
+ * loop, the captured transcript text, and the stop-loss signal are written
+ * and tested once; routes only translate deltas into their own output. The
  * lifecycle lives here so billing/lock semantics change in exactly one place.
  */
 import { Meter } from "@/lib/meter";
@@ -32,8 +33,8 @@ export interface OpenAiSseDelta {
 /**
  * Parse one OpenAI-compatible SSE `data:` line into its delta. Returns null
  * for non-`data:` lines, the `[DONE]` sentinel, and malformed JSON — callers
- * skip nulls. /api/chat reacts to reasoning_content; the /llama-ui passthrough
- * reads content only while forwarding bytes untouched.
+ * skip nulls. `pumpOpenAiSse`/`pipeOpenAiSse` report each parsed delta to their
+ * observer; only `content` is captured as assistant text.
  */
 export function openAiSseDelta(line: string): OpenAiSseDelta | null {
   if (!line.startsWith("data: ")) return null;
@@ -47,6 +48,184 @@ export function openAiSseDelta(line: string): OpenAiSseDelta | null {
   } catch {
     return null;
   }
+}
+
+/** Called once per parsed delta, in stream order (reasoning included). */
+export type DeltaObserver = (delta: OpenAiSseDelta) => void;
+
+export interface PumpOpts {
+  /** Abort ends the upstream read; the pump resolves with what it captured. */
+  signal?: AbortSignal;
+  /** Every parsed delta, content or reasoning, in order. */
+  onDelta?: DeltaObserver;
+  /** A chunk arrived from upstream (both pumps report before forwarding). */
+  onChunk?: () => void;
+  /** A read failed before the body ended. Aborts are not errors. */
+  onError?: (error: Error) => void;
+}
+
+/**
+ * The one OpenAI SSE reader both billed routes drive their upstream through.
+ * Splits the decoded text on newlines, carrying the partial tail across
+ * chunks, and reports each parsed delta to the observer.
+ */
+class SseDeltaParser {
+  private buffer = "";
+  private text = "";
+  constructor(private readonly onDelta?: DeltaObserver) {}
+
+  push(chunk: string): void {
+    this.buffer += chunk;
+    const lines = this.buffer.split("\n");
+    this.buffer = lines.pop() ?? "";
+    for (const line of lines) this.line(line);
+  }
+
+  /** Flush a final line that arrived without its newline, then return text. */
+  end(): string {
+    const trailing = this.buffer;
+    this.buffer = "";
+    if (trailing) this.line(trailing);
+    return this.text;
+  }
+
+  private line(line: string): void {
+    const delta = openAiSseDelta(line);
+    if (!delta) return;
+    // Content only: reasoning_content is never transcript or audit text.
+    if (delta.content) this.text += delta.content;
+    this.onDelta?.(delta);
+  }
+}
+
+/**
+ * Read an OpenAI-compatible SSE body, reporting each delta in order and
+ * resolving with the concatenated assistant content (reasoning excluded).
+ *
+ * Never rejects: an abort ends the loop early and a read failure is reported
+ * through `opts.onError`; both resolve with the content captured so far so the
+ * caller's teardown always runs.
+ */
+export async function pumpOpenAiSse(
+  body: ReadableStream<Uint8Array>,
+  opts: PumpOpts = {},
+): Promise<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const parser = new SseDeltaParser(opts.onDelta);
+  const signal = opts.signal;
+  if (signal?.aborted) {
+    await reader.cancel().catch(() => undefined);
+    return "";
+  }
+  // A pending read does not reliably settle when the body is cancelled or
+  // errored from the abort path (fetch may error a body whose cancel is in
+  // flight, and that error is dropped). Race the read against the signal so an
+  // abort always ends the loop — this is the stop-loss path.
+  const { promise: aborted, resolve: markAborted } = Promise.withResolvers<void>();
+  const abort = () => {
+    markAborted();
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    for (;;) {
+      const read = reader.read().catch((e) => {
+        if (!signal?.aborted) opts.onError?.(e as Error);
+        return { done: true, value: undefined } as ReadableStreamReadResult<Uint8Array>;
+      });
+      const chunk = await Promise.race([read, aborted.then(() => null)]);
+      if (!chunk || chunk.done) break;
+      opts.onChunk?.();
+      parser.push(decoder.decode(chunk.value, { stream: true }));
+    }
+    parser.push(decoder.decode());
+  } finally {
+    signal?.removeEventListener("abort", abort);
+  }
+  return parser.end();
+}
+
+export interface PipedBilledStream {
+  /** Byte-identical copy of the body: same chunks, same order, same bytes. */
+  stream: ReadableStream<Uint8Array>;
+  /** Assistant content captured from that copy; settles once it ends. */
+  content: Promise<string>;
+}
+
+/**
+ * Byte-forwarding twin of `pumpOpenAiSse` for routes that must not rewrite the
+ * upstream SSE body (llama-ui's WebUI is a native OpenAI SSE client). The
+ * output carries the source's chunks untouched while the same parser captures
+ * the deltas, so parsing and metering are exercised by one loop.
+ *
+ * `content` settles exactly once — on normal end, read failure, abort, or
+ * consumer cancellation — so teardown cannot be skipped or run twice.
+ */
+export function pipeOpenAiSse(
+  body: ReadableStream<Uint8Array>,
+  opts: PumpOpts = {},
+): PipedBilledStream {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const parser = new SseDeltaParser(opts.onDelta);
+  const { promise: content, resolve } = Promise.withResolvers<string>();
+  const signal = opts.signal;
+  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let finished = false;
+
+  /** End the copy once: flush the parser, settle content, close the output. */
+  const finish = (error?: Error) => {
+    if (finished) return;
+    finished = true;
+    signal?.removeEventListener("abort", abort);
+    parser.push(decoder.decode());
+    resolve(parser.end());
+    if (error && !signal?.aborted) opts.onError?.(error);
+    try {
+      controller?.close();
+    } catch {
+      /* consumer already cancelled or the stream already closed */
+    }
+  };
+
+  const { promise: aborted, resolve: markAborted } = Promise.withResolvers<void>();
+  const abort = () => {
+    markAborted();
+    void reader.cancel().catch(() => undefined);
+    finish();
+  };
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+      if (signal?.aborted) abort();
+      else signal?.addEventListener("abort", abort, { once: true });
+    },
+    async pull() {
+      const read = reader.read().catch((e) => {
+        finish(e as Error);
+        return null;
+      });
+      // Same reason as pumpOpenAiSse: an abort must end the copy even when the
+      // source's pending read never settles after cancel.
+      const chunk = await Promise.race([read, aborted.then(() => null)]);
+      if (finished) return;
+      if (!chunk || chunk.done) {
+        finish();
+        return;
+      }
+      opts.onChunk?.();
+      parser.push(decoder.decode(chunk.value, { stream: true }));
+      controller?.enqueue(chunk.value); // untouched bytes, untouched order
+    },
+    cancel(reason) {
+      void reader.cancel(reason).catch(() => undefined);
+      finish();
+    },
+  });
+
+  return { stream, content };
 }
 
 const REJECT_REASON_KEY: Record<BilledSource, string> = {

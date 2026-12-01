@@ -94,10 +94,17 @@ export async function POST(req: Request) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      // The client can vanish at any moment (navigation, new chat, closed tab);
+      // after that the controller is closed and every enqueue throws. Frames
+      // are best-effort — billing and teardown must still run, exactly once.
       const send = (event: string, data: unknown) => {
-        controller.enqueue(
-          encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
-        );
+        try {
+          controller.enqueue(
+            encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+          );
+        } catch {
+          /* client already gone */
+        }
       };
       const startedAt = Date.now();
       let assistantContent = "";
@@ -159,7 +166,6 @@ export async function POST(req: Request) {
           send("error", {
             message: `model upstream error ${upstreamRes.status}`,
           });
-          cleanup();
           return;
         }
 
@@ -172,8 +178,7 @@ export async function POST(req: Request) {
         bs.startMetering();
         setPhase("thinking");
 
-        const reader = upstreamRes.body;
-        assistantContent = await pumpOpenAiSse(reader, {
+        assistantContent = await pumpOpenAiSse(upstreamRes.body, {
           signal: bs.aborter.signal,
           onDelta: (delta) => {
             // reasoning_content is ignored on purpose: the phase is already
@@ -193,14 +198,16 @@ export async function POST(req: Request) {
             });
           },
         });
-        cleanup();
       } catch (e) {
         send("error", { message: (e as Error).message });
         logger.error("chat stream failed", {
           chatId: effectiveChatId,
           error: (e as Error).message,
         });
-        cleanup();
+      } finally {
+        // Every exit — done, upstream error, read failure, client disconnect —
+        // bills, persists, and releases the lock exactly once.
+        await cleanup();
       }
     },
     cancel() {

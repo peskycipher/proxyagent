@@ -88,7 +88,7 @@ describe("BilledStream cleanup", () => {
     await m.credit(uid, 100, "purchase:t");
     const lease = (await m.acquireChatLock(uid))!;
     const bs = new m.BilledStream({ source: "chat", userId: uid, chatId: "chat_t", balance: 100, debitRef: "chat:t", lease });
-    let billedSeen: number[] = [];
+    const billedSeen: number[] = [];
     await bs.cleanup((billed) => void billedSeen.push(billed));
     expect(billedSeen).toEqual([0]);
     expect(await m.balanceSeconds(uid)).toBe(100);

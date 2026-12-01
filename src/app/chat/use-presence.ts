@@ -17,8 +17,8 @@ export function usePresence({ onBalance }: { onBalance: (seconds: number | null)
 
   useEffect(() => {
     let stopped = false;
-    let timer: ReturnType<typeof setInterval> | undefined;
     const tick = async () => {
+      if (stopped) return; // session ended: the interval is torn down on unmount
       if (document.visibilityState === "hidden") return; // catch-up cap covers it
       try {
         const res = await fetch("/api/chat-presence", { method: "POST" });
@@ -26,13 +26,11 @@ export function usePresence({ onBalance }: { onBalance: (seconds: number | null)
         if (res.status === 401) {
           // Sliding session expired (15 min of inactivity): back to login.
           stopped = true;
-          clearInterval(timer);
           router.push("/login");
           return;
         }
         if (res.status === 402 || (typeof body.balanceSeconds === "number" && body.balanceSeconds === 0)) {
           stopped = true;
-          clearInterval(timer);
           router.push("/portal");
           return;
         }
@@ -42,7 +40,7 @@ export function usePresence({ onBalance }: { onBalance: (seconds: number | null)
       }
     };
     void tick(); // immediate: seeds the server clock and redirects 0-balance users
-    timer = setInterval(() => void tick(), 10_000);
+    const timer = setInterval(() => void tick(), 10_000);
     const onUnload = () => {
       if (!stopped) navigator.sendBeacon?.("/api/chat-presence");
     };

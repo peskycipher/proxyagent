@@ -58,7 +58,11 @@ export default function Turnstile({
   const host = useRef<HTMLDivElement>(null);
   const widgetId = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
-  onTokenRef.current = onToken;
+  // Latest-callback ref: the widget is created once and its callbacks must see
+  // the current prop. Writing the ref in an effect keeps render pure.
+  useEffect(() => {
+    onTokenRef.current = onToken;
+  }, [onToken]);
   const firstRun = useRef(true);
   const [failed, setFailed] = useState(false);
 

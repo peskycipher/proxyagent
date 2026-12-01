@@ -68,7 +68,7 @@ const NATIVE_TICKER_PATHS: Record<string, string> = {
  * Fetch a JSON payload with a timeout; on error or non‑2xx return `null`.
  * Small helper that all conversion functions can reuse.
  */
-async function fetchJson<T = any>(url: string, timeoutMs = 10_000): Promise<T | null> {
+async function fetchJson<T = unknown>(url: string, timeoutMs = 10_000): Promise<T | null> {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;

@@ -48,7 +48,7 @@ async function handle(req: Request, { params }: { params: Promise<{ secret: stri
   if (isPost) {
     signedData = await req.text();
   } else {
-    let proto = req.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "");
+    const proto = req.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "");
     const host = req.headers.get("host") ?? url.host;
     signedData = `${proto}://${host}${url.pathname}${url.search}`;
   }

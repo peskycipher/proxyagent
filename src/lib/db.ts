@@ -76,7 +76,9 @@ type BetterSqlite3Ctor = new (file: string, options?: unknown) => SqliteDb;
 async function openLocalDb(): Promise<SqliteDb> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const Database = require("better-sqlite3") as BetterSqlite3Ctor;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const path = require("node:path") as typeof import("node:path");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const fs = require("node:fs") as typeof import("node:fs");
   const file = process.env.APP_DB_PATH || process.env.DB_PATH || path.join(process.cwd(), "data", "app.db");
   fs.mkdirSync(path.dirname(file), { recursive: true });

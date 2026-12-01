@@ -168,21 +168,6 @@ export function sqlStatements(sql: string): string[] {
  * declaration. Both drivers run this same sequence.
  */
 
-/**
- * Tables this application requires. Kept beside the declaration so a boot can
- * compare the two; a table missing here is a bug in this file, not in a
- * deployment.
- */
-export const DECLARED_TABLES = [
-  "users",
-  "purchases",
-  "credit_txns",
-  "chats",
-  "messages",
-  "chat_locks",
-  "linked_accounts",
-] as const;
-
 /** "Already applied", the only failure a boot may ignore. */
 function isAlreadyApplied(e: unknown): boolean {
   const message = e instanceof Error ? e.message : String(e);
@@ -195,16 +180,8 @@ function reportFailed(sql: string, e: unknown): void {
 }
 
 /**
- * Every statement a boot must run, in order: the declaration, then the ordered
- * changes. One list, so the two drivers cannot disagree about what "up to
- * date" means.
- */
-export function declarationStatements(): string[] {
-  return [...sqlStatements(SCHEMA), ...MIGRATIONS];
-}
-
-/**
- * Apply the declaration in order, tolerating only "already applied".
+ * Apply the declaration, then the compatibility pass, tolerating only
+ * "already applied".
  *
  * Sequential, never `Promise.all`: dependent DDL (create a table, then add a
  * column to it) has no order guarantee across separate requests. Not one batch
@@ -218,7 +195,7 @@ export function declarationStatements(): string[] {
  * query instead of logging.
  */
 async function applyDeclaration(run: (sql: string) => Promise<unknown>): Promise<void> {
-  for (const sql of declarationStatements()) {
+  for (const sql of [...sqlStatements(SCHEMA), ...COMPATIBILITY_PASS]) {
     try {
       await run(sql);
     } catch (e) {
@@ -264,11 +241,17 @@ function ensureD1Schema(d1: D1Like): Promise<unknown> {
 }
 
 /**
- * Ordered changes applied on top of SCHEMA: schema only, never data.
- * Exported so the migration pass can be exercised through the module's
- * interface (replay on a warm database).
+ * Ordered changes for databases that predate a column. Every one of these
+ * columns is already in the declaration; this pass exists because
+ * `CREATE TABLE IF NOT EXISTS` leaves an older table alone, and
+ * `ALTER TABLE ADD COLUMN` is the only way to add a column to it.
+ *
+ * The username index stays here for the same reason: on a database that
+ * predates the column it must run after the column exists, and an index
+ * statement before its column fails. On a fresh database it is the only
+ * declaration of that index.
  */
-export const MIGRATIONS = [
+const COMPATIBILITY_PASS = [
   "ALTER TABLE purchases ADD COLUMN nonce TEXT",
   // Page-open metering clock (ms timestamp of last presence billing tick).
   "ALTER TABLE users ADD COLUMN open_billed_at INTEGER",
@@ -276,15 +259,12 @@ export const MIGRATIONS = [
   "ALTER TABLE users ADD COLUMN avatar TEXT",
   // Optional public username (unique among set values, case-insensitive).
   "ALTER TABLE users ADD COLUMN username TEXT",
-  // Uniqueness is enforced only for non-NULL usernames. This stays in the
-  // ordered list rather than the declaration: a database that predates the
-  // column must add it first, and an index statement before its column fails.
+  // Uniqueness is enforced only for non-NULL usernames.
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
   // Provider profile picture URL captured at link time (avatar fallback).
   "ALTER TABLE linked_accounts ADD COLUMN provider_picture TEXT",
   "ALTER TABLE chat_locks ADD COLUMN token TEXT NOT NULL DEFAULT ''",
 ];
-
 
 async function getD1(): Promise<D1Like | null> {
   try {
@@ -399,6 +379,17 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_linked_provider_account ON linked_accounts(provider, provider_account_id);
 `;
+
+const CREATE_TABLE = /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)/i;
+
+/**
+ * Tables this application requires, read off the declaration. A boot compares
+ * this list with the live database; adding a table to SCHEMA is the whole
+ * change, because the declaration is the only list.
+ */
+export const DECLARED_TABLES: readonly string[] = sqlStatements(SCHEMA)
+  .map((sql) => CREATE_TABLE.exec(sql)?.[1])
+  .filter((name): name is string => name !== undefined);
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;

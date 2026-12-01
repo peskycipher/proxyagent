@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["@cloudflare/workers-types"],
+    "noEmit": true
+  },
+  // The root config excludes workers/ so the Next app does not pull in the
+  // Worker-only `cloudflare:sockets` types; this project re-includes its own
+  // sources and names the Workers globals.
+  "include": ["src/**/*.ts"],
+  "exclude": []
+}

@@ -1,0 +1,10 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Deploy separately from the app: `wrangler deploy -c workers/btcpay-relay/wrangler.jsonc`
+  // The onion and the Tor host are Worker secrets, never vars, so they do not
+  // sit in the repo or in the dashboard's plaintext config.
+  "name": "btcpay-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"]
+}

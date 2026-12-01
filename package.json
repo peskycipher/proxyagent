@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p workers/btcpay-relay/tsconfig.json",
     "test": "vitest run",
     "build:worker": "opennextjs-cloudflare build",
     "preview": "NODE_OPTIONS=--disable-warning=DEP0190 opennextjs-cloudflare build && NODE_OPTIONS=--disable-warning=DEP0190 opennextjs-cloudflare preview --config wrangler.preview.jsonc",
@@ -24,6 +24,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
     "@opennextjs/cloudflare": "^1.20.6",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.3",

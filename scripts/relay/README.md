@@ -1,12 +1,15 @@
-# BTCPay Tor relay
+# BTCPay Tor relay (Node)
 
-The BTCPay server answers only on its onion address. The Worker runtime cannot
-open a Tor circuit: `workerd` has no SOCKS client, and a `.onion` name has no
-public DNS record. So the app cannot call BTCPay directly, and `btcpayConfig()`
-refuses an onion `BTCPAY_URL` rather than failing at the first purchase.
+The BTCPay server answers only on its onion address. `btcpayConfig()` refuses an
+onion `BTCPAY_URL` because the app cannot reach one directly.
 
 This process is the missing hop. It runs on a host with Tor, forwards to the
-onion over SOCKS5h, and exposes one HTTPS endpoint the Worker can reach.
+onion over SOCKS5h, and exposes one HTTPS endpoint the app can reach.
+
+**Prefer the Worker edition** at `workers/btcpay-relay/` when the app runs on
+Workers. It needs no host of its own and keeps the server's identity away from
+the Tor hop. Use this Node relay when a Worker cannot be used, or for local
+reads.
 
 ```
 Worker --https--> relay --socks5h--> tor --> <onion>.onion

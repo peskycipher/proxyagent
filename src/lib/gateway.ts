@@ -3,8 +3,9 @@ import { BTCPAY_COINS, btcpayConfig } from "@/lib/btcpay";
 
 /**
  * CryptAPI (BlockBee) custom payment flow.
- * Docs: https://docs.cryptapi.io/api/raw/api/tickercreate
+ * Docs: https://docs.cryptapi.io/api/tickercreate
  *       https://docs.cryptapi.io/webhooks/verify-webhook-signature
+ *       Mirror table: docs/SOURCES.md
  */
 
 // defined via apiBase()
@@ -132,8 +133,9 @@ export async function createCharge(params: CreateChargeParams): Promise<Charge> 
 
 /**
  * Convert a USD amount to a supported FIAT currency via the global CryptAPI
- * convert endpoint (docs/convert.md — rates refreshed every 5 minutes).
- * Returns null on any failure — callers fall back to the USD display.
+ * convert endpoint (https://docs.cryptapi.io/api/tickerconvert, rates
+ * refreshed every 5 minutes). Returns null on any failure; callers fall back
+ * to the USD display.
  */
 export async function convertFiat(usd: number, to: string): Promise<number | null> {
   if (!Number.isFinite(usd) || usd <= 0) return null;
@@ -145,12 +147,13 @@ export async function convertFiat(usd: number, to: string): Promise<number | nul
   return parseValueCoin(body.value_coin);
 }
 
-/** Display currencies for the portal price selector (subset of docs/convert.md). */
+/** Display currencies for the portal price selector. See docs/SOURCES.md. */
 export const FIAT_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "JPY", "AUD", "CHF", "CNY", "INR"] as const;
 
 /**
- * Optional CryptAPI sender-IP allowlist (docs/how-webhooks-work.md#best-practices:
- * whitelist 51.77.105.132 and 135.125.112.47). Enforcement is opt-in: when
+ * Optional CryptAPI sender-IP allowlist
+ * (https://docs.cryptapi.io/webhooks#best-practices: whitelist 51.77.105.132
+ * and 135.125.112.47). Enforcement is opt-in: when
  * CRYPTAPI_ALLOWED_IPS is set (comma-separated), only requests from those IPs
  * are accepted. Default OFF so an IP rotation at CryptAPI can never drop
  * webhooks — signature verification stays the primary gate.

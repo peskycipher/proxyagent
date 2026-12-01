@@ -11,7 +11,7 @@ import {
   verifyBtcpaySignature,
 } from "@/lib/btcpay";
 
-const ENV_KEYS = ["BTCPAY_URL", "BTCPAY_STORE_ID", "BTCPAY_API_KEY", "BTCPAY_WEBHOOK_SECRET"] as const;
+const ENV_KEYS = ["BTCPAY_URL", "BTCPAY_STORE_ID", "BTCPAY_API_KEY", "BTCPAY_WEBHOOK_SECRET", "BTCPAY_RELAY_TOKEN"] as const;
 
 function setBtcpayEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = {}) {
   process.env.BTCPAY_URL = "https://pay.example.test";
@@ -71,6 +71,28 @@ describe("BTCPay transport", () => {
   it("accepts a Tor-side relay URL", () => {
     setBtcpayEnv({ BTCPAY_URL: "https://btcpay-relay.example/" });
     expect(btcpayConfig()?.baseUrl).toBe("https://btcpay-relay.example");
+  });
+
+  it("carries the relay token separately from the store key", () => {
+    setBtcpayEnv({ BTCPAY_URL: "https://btcpay-relay.example", BTCPAY_RELAY_TOKEN: "relay-secret" });
+    const cfg = btcpayConfig();
+    expect(cfg?.relayToken).toBe("relay-secret");
+    expect(cfg?.apiKey).toBe("key-1");
+  });
+
+  it("sends both credentials: x-relay-token for the relay, Authorization for BTCPay", async () => {
+    setBtcpayEnv({ BTCPAY_URL: "https://btcpay-relay.example", BTCPAY_RELAY_TOKEN: "relay-secret" });
+    // Declare the argument list so mock.calls carries both fetch parameters.
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({ id: "inv-1", checkoutLink: "https://x/i/inv-1" }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await createInvoice(7356, { purchaseId: "pur_1", redirectUrl: "https://app.test/portal" });
+
+    const headers = (fetchMock.mock.calls[0]?.[1]?.headers ?? {}) as Record<string, string>;
+    expect(headers["x-relay-token"]).toBe("relay-secret");
+    expect(headers["Authorization"]).toBe("token key-1");
   });
 });
 

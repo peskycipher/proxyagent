@@ -42,13 +42,20 @@ MODE="${1:-}"
 BASE="${BTCPAY_URL%/}"
 API="$BASE/api/v1"
 auth=(-H "Authorization: token $BTCPAY_API_KEY" -H "Accept: application/json")
+# The relay takes its own credential, never the store key.
+if [ -n "${BTCPAY_RELAY_TOKEN:-}" ]; then
+  auth+=(-H "x-relay-token: $BTCPAY_RELAY_TOKEN")
+fi
 
 # Transport selection. Hostname decides, not a flag: an onion name is not
 # resolvable in public DNS, so routing it anywhere but Tor cannot work, and a
 # clearnet attempt would fail loudly at best.
+#
+# An https relay URL is reached directly; the relay owns the Tor hop.
 TOR_SOCKS="${TOR_SOCKS:-9050}"
 case "$BASE" in
   *.onion|*".onion:"*) route=tor ;;
+  http://*|https://*) route=direct ;;
   *) route=direct ;;
 esac
 

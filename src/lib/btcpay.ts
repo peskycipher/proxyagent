@@ -34,6 +34,8 @@ export interface BtcpayConfig {
   baseUrl: string;
   storeId: string;
   apiKey: string;
+  /** Credential for the Tor relay, when BTCPAY_URL points at one. */
+  relayToken?: string;
 }
 
 /** True when the URL names a Tor hidden service. */
@@ -53,6 +55,9 @@ export function isOnionUrl(url: string): boolean {
  * null hides XMR from the picker instead of throwing, because a bad
  * BTCPAY_URL must not take down the coin list for every other coin. The relay
  * URL goes here; the onion belongs in the relay's config.
+ *
+ * BTCPAY_RELAY_TOKEN is the relay's own credential, sent as x-relay-token. It
+ * is separate from BTCPAY_API_KEY so the relay never holds the store key.
  */
 export function btcpayConfig(): BtcpayConfig | null {
   const baseUrl = (process.env.BTCPAY_URL || "").replace(/\/$/, "");
@@ -65,7 +70,8 @@ export function btcpayConfig(): BtcpayConfig | null {
     });
     return null;
   }
-  return { baseUrl, storeId, apiKey };
+  const relayToken = process.env.BTCPAY_RELAY_TOKEN || undefined;
+  return { baseUrl, storeId, apiKey, ...(relayToken ? { relayToken } : {}) };
 }
 
 /** Coins paid through BTCPay rather than CryptAPI. */
@@ -87,6 +93,7 @@ async function btcpayFetch(
     ...init,
     headers: {
       Authorization: `token ${cfg.apiKey}`,
+      ...(cfg.relayToken ? { "x-relay-token": cfg.relayToken } : {}),
       ...(init?.body ? { "content-type": "application/json" } : {}),
       ...(init?.headers ?? {}),
     },

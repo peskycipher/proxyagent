@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { priceUsdCents } from "@/lib/pricing";
 import path from "node:path";
 import fs from "node:fs";
 
@@ -87,7 +88,7 @@ describe("POST /api/purchases with XMR", () => {
 
     expect(res.status).toBe(200);
     expect(body.addressIn).toBe("4AdUndXmrAddress");
-    expect(body.amountUsdCents).toBe(6253);
+    expect(body.amountUsdCents).toBe(priceUsdCents(12));
     expect(body.coinAmount).toBeCloseTo(8, 12); // 8 XMR, in piconero from BTCPay
 
     // The invoice id is stored so a lost webhook can be reconciled.

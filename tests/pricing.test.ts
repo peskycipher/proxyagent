@@ -11,26 +11,27 @@ import {
 } from "@/lib/pricing";
 
 describe("pricing", () => {
-  it("prices each block at 6.13/h less its tier discount", () => {
+  it("prices each block at 4.10/h less its tier discount", () => {
     // 0% on 1h, then 5 points more per block: 5, 10, 15, 20, 25, 30.
-    expect(priceUsdCents(1)).toBe(613);
-    expect(priceUsdCents(3)).toBe(1747); // 18.39 less 5%
-    expect(priceUsdCents(6)).toBe(3310); // 36.78 less 10%
-    expect(priceUsdCents(12)).toBe(6253); // 73.56 less 15%
-    expect(priceUsdCents(24)).toBe(11770); // 147.12 less 20% (half-up)
-    expect(priceUsdCents(72)).toBe(33102); // 441.36 less 25%
-    expect(priceUsdCents(120)).toBe(51492); // 735.60 less 30%
+    expect(priceUsdCents(1)).toBe(410);
+    expect(priceUsdCents(3)).toBe(1169); // 12.30 less 5%
+    expect(priceUsdCents(6)).toBe(2214); // 24.60 less 10%
+    expect(priceUsdCents(12)).toBe(4182); // 49.20 less 15%
+    expect(priceUsdCents(24)).toBe(7872); // 98.40 less 20%
+    expect(priceUsdCents(72)).toBe(22140); // 295.20 less 25%
+    expect(priceUsdCents(120)).toBe(34440); // 492.00 less 30%
   });
 
-  it("derives the rate from the Modal GPU cost plus the 35% margin", () => {
-    // Modal H200 list price and the margin are the inputs; the sold rate is
-    // the only thing that may change when either moves.
+  it("sells at the serving GPU's cost plus the target margin", () => {
+    // The rate is what customers pay; the constants are what it costs and the
+    // margin it targets. Selling below metered cost is the failure here, and
+    // so is quietly changing the price when Modal changes a rate.
+    expect(MODAL_GPU_COST_USD_PER_HOUR).toBe(3.03);
+    expect(GROSS_MARGIN).toBe(0.35);
     expect(PRICE_PER_HOUR_USD).toBe(
       Math.ceil(MODAL_GPU_COST_USD_PER_HOUR * (1 + GROSS_MARGIN) * 100) / 100,
     );
-    expect(PRICE_PER_HOUR_USD).toBe(6.13);
-    expect(MODAL_GPU_COST_USD_PER_HOUR).toBe(4.54);
-    expect(GROSS_MARGIN).toBe(0.35);
+    expect(PRICE_PER_HOUR_USD).toBe(4.1);
   });
 
   it("converts blocks to seconds", () => {
@@ -45,7 +46,7 @@ describe("pricing", () => {
   });
 
   it("formats the headline rate for the pricing chart", () => {
-    expect(pricePerHourLabel()).toBe("$6.13/h");
+    expect(pricePerHourLabel()).toBe("$4.10/h");
   });
 
   it("rejects unknown block sizes", () => {

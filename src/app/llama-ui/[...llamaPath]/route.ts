@@ -9,15 +9,15 @@ import { track } from "@/lib/telemetry";
 import { llamaAuthHeaders, llamaBase } from "@/lib/inference";
 
 /**
- * OpenAI-compatible proxy in front of llama-server for the mirrored llama.cpp
- * WebUI (public/llama-ui, an exact SvelteKit static build). The WebUI resolves
- * API endpoints RELATIVE to its page path (bundle:
+ * OpenAI-compatible proxy in front of the model backend for the mirrored
+ * llama.cpp WebUI (public/llama-ui, an exact SvelteKit static build). The WebUI
+ * resolves API endpoints RELATIVE to its page path (bundle:
  * COMPLETIONS:"./v1/chat/completions"), so every model API call lands here
  * under /llama-ui/<path>.
  *
- * The real API key (LLAMA_API_KEY / --api-key on llama-server) is injected
- * SERVER-SIDE: the browser never holds it, so /llama-ui can never be reused as
- * free model access — every request is gated exactly like /api/chat.
+ * The backend credential is injected SERVER-SIDE: the browser holds neither
+ * the proxy token nor the model key, so /llama-ui can never be reused as free
+ * model access — every request is gated exactly like /api/chat.
  */
 
 const up = async (path: string, init?: RequestInit): Promise<Response> => {

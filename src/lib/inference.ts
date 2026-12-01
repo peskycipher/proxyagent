@@ -2,24 +2,32 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { track } from "@/lib/telemetry";
 
 /**
- * The model backend: llama.cpp served by Modal.
+ * The model backend: Strata serving the Qwen3.8-Flash-Next GGUF on Modal.
  *
- * Modal scales its app to zero on its own side, so there is no instance
- * lifecycle here. This module only polls llama-server /health at the endpoint
- * configured by LLAMA_SERVER_URL.
+ * One credential covers two checks. The request passes Modal's gateway
+ * (`requires_proxy_auth`) and then Strata's own API key, and both accept the
+ * same value: the workspace proxy token, `wk-<id>.ws-<secret>`, sent as
+ * `Authorization: Bearer`. Modal documents that joined form, so the two layers
+ * never disagree about which header they own.
+ *
+ * Modal scales the app to zero on its own side, so there is no instance
+ * lifecycle here. This module only polls /health at LLAMA_SERVER_URL.
  */
 
 const WARMUP_TIMEOUT_MS = () => Number(process.env.POD_WARMUP_TIMEOUT_SECONDS || 300) * 1000;
 
-/** llama-server base URL, e.g. https://<app>--qwen38-flash-next-serve.modal.run. */
+/** Backend base URL, e.g. https://<app>--qwen38-flash-next-strata-serve.modal.run. */
 export function llamaBase(): string {
   return (process.env.LLAMA_SERVER_URL || "").replace(/\/$/, "");
 }
 
 /**
- * Authorization for the model backend: the one place the llama-server
- * --api-key (LLAMA_API_KEY) becomes a bearer header. Empty when the key is
- * unset, so an unauthenticated backend receives no auth header at all.
+ * Authorization for the model backend: the one place llama-server's or the
+ * Modal gateway's key (LLAMA_API_KEY) becomes a bearer header. Empty when the
+ * key is unset, so an unauthenticated backend receives no auth header at all.
+ *
+ * The key form `wk-<id>.ws-<secret>` is the Modal workspace proxy token, which
+ * both the gateway and Strata accept, so one header satisfies both checks.
  */
 export function llamaAuthHeaders(): Record<string, string> {
   const key = process.env.LLAMA_API_KEY;
@@ -30,7 +38,7 @@ function llamaHeaders(): Record<string, string> {
   return { "content-type": "application/json", ...llamaAuthHeaders() };
 }
 
-/** llama.cpp llama-server health check at the configured base. */
+/** Backend health check at the configured base. */
 export async function llamaHealthy(): Promise<boolean> {
   const base = llamaBase();
   if (!base) return false;
@@ -40,17 +48,22 @@ export async function llamaHealthy(): Promise<boolean> {
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return false;
-    const body = (await res.json().catch(() => null)) as { status?: string } | null;
-    return body?.status === "ok" || res.ok;
+    const body = (await res.json().catch(() => null)) as {
+      status?: string;
+      loaded?: boolean;
+    } | null;
+    // Strata answers status "ok" with loaded:false while a background load
+    // runs; a false ready here would start billing before the weights exist.
+    return body?.status === "ok" && body?.loaded !== false;
   } catch {
     return false;
   }
 }
 
 /**
- * Polls llama-server /health until it answers, reporting progress via
- * onStatus. Resolves only once the server is healthy — a container that is
- * starting but still loading weights is not "up".
+ * Polls the backend /health until it answers "loaded", reporting progress via
+ * onStatus. Resolves only once the weights are resident — a container that is
+ * starting is not "up", and billing starts at the first token.
  */
 export async function ensureModelUp(
   onStatus?: (msg: string) => void,
@@ -114,9 +127,10 @@ export async function modelChat(
   messages: Array<{ role: string; content: string }>,
   signal: AbortSignal,
 ): Promise<Response> {
-  // llama.cpp ≥0.5.0-dev rejects requests without an explicit model name
-  // ("model name is missing from the request"). The value must match the
-  // server's --alias (LLAMA_MODEL_ID), else "model not found".
+  // The OpenAI schema wants a model name and llama.cpp rejects requests
+  // without one ("model name is missing from the request"). Strata serves the
+  // loaded model under any name, so LLAMA_MODEL_ID is the Worker's own
+  // contract rather than a backend alias.
   const model = process.env.LLAMA_MODEL_ID;
   const body = JSON.stringify(model ? { stream: true, model, messages } : { stream: true, messages });
   return fetch(`${llamaBase()}/v1/chat/completions`, {

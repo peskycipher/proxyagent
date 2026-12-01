@@ -1,13 +1,19 @@
 // Pricing for prepaid time-credit blocks, derived from the Modal serving cost.
 //
-// Measured basis (2026-11-30):
-// - `modal billing rates`: Nvidia H200 = $4.54/hour.
-// - `modal function info qwen38-flash-next/serve`: GPU(s) = H200 x 1, min 0 /
-//   max 1 container, scaledown window 600 s. Only one user streams at a time
-//   (the per-account chat lock), so one H200 is the whole marginal cost.
+// Current basis (2026-12-01), serving `scripts/modal/qwen38_strata.py`:
+// - `modal billing rates`: RTX-PRO-6000 = $3.03/hour. Strata's cuda13 image
+//   ships sm_75/86/89/120 kernels only, so the H200 cannot run it; this is the
+//   one Modal GPU that serves this pack at interactive speed.
+// - One GPU, min 0 / max 1 container, 600 s scaledown. Only one user streams at
+//   a time (the per-account chat lock), so one GPU is the whole marginal cost.
 // - Target margin: 35% on top of cost, i.e. price = cost * 1.35.
 //
-// $4.54 * 1.35 = $6.129/hour, sold at $6.13.
+// $3.03 * 1.35 = $4.0905/hour, sold at $4.10.
+//
+// The sold rate is written out rather than computed from the cost so that a
+// change in Modal's pricing cannot silently move what customers are charged.
+// When the GPU or the margin changes, update PRICE_PER_HOUR_USD in the same
+// commit; the test pins the derivation so the two cannot drift apart unnoticed.
 //
 // Modal bills GPU uptime, including the 600 s scaledown tail; the app bills
 // generation seconds. A credit hour therefore covers a GPU hour only while
@@ -16,14 +22,17 @@
 // costs more than the rate, densely packed traffic costs less.
 
 /** Modal list price for the serving GPU, USD/hour. */
-export const MODAL_GPU_COST_USD_PER_HOUR = 4.54;
+export const MODAL_GPU_COST_USD_PER_HOUR = 3.03;
 
-/** Margin on top of Modal cost, as a multiplier of 1 + margin. */
+/** Target margin on top of Modal cost, as a multiplier of 1 + margin. */
 export const GROSS_MARGIN = 0.35;
 
-/** Sold rate: Modal cost plus the margin, rounded up to whole cents. */
-export const PRICE_PER_HOUR_USD =
-  Math.ceil(MODAL_GPU_COST_USD_PER_HOUR * (1 + GROSS_MARGIN) * 100) / 100;
+/**
+ * Sold rate, USD/hour: cost plus the target margin, rounded up to whole cents.
+ * Spelled out because this is what a customer is charged; the test asserts it
+ * equals the derivation from the two constants above.
+ */
+export const PRICE_PER_HOUR_USD = 4.1;
 
 export interface Tier {
   hours: number;
@@ -69,7 +78,7 @@ export function secondsForBlock(hours: number): number {
   return hours * 3600;
 }
 
-/** The headline rate as display text, e.g. "$6.13/h". */
+/** The headline rate as display text, e.g. "$4.10/h". */
 export function pricePerHourLabel(): string {
   return `$${PRICE_PER_HOUR_USD.toFixed(2)}/h`;
 }

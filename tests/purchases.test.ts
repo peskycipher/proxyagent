@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { generateKeyPairSync, createSign } from "node:crypto";
+import { priceUsdCents } from "@/lib/pricing";
 import path from "node:path";
 import fs from "node:fs";
 
@@ -48,7 +49,9 @@ describe("purchases", () => {
     const { createUser, createPurchase } = await fresh();
     const uid = await createUser("u1@example.com", "password123");
     const p = await createPurchase(uid, 24, "btc");
-    expect(p.amount_usd_cents).toBe(11770);
+    // The amount itself is pinned in tests/pricing.test.ts; here the purchase
+    // must carry whatever the pricing module says a 24h block costs.
+    expect(p.amount_usd_cents).toBe(priceUsdCents(24));
     expect(p.seconds).toBe(86400);
     expect(p.status).toBe("pending");
   });
@@ -65,9 +68,9 @@ describe("purchases", () => {
     const { createUser, createPurchase, confirmPurchase, balanceSeconds, txnsFor } = await fresh();
     const uid = await createUser("u2@example.com", "password123");
     const p = await createPurchase(uid, 12, "btc");
-    const first = await confirmPurchase(p.id, "uuid-1", 6253);
+    const first = await confirmPurchase(p.id, "uuid-1", p.amount_usd_cents);
     expect(first!.credited).toBe(true);
-    const second = await confirmPurchase(p.id, "uuid-2", 6253);
+    const second = await confirmPurchase(p.id, "uuid-2", p.amount_usd_cents);
     expect(second!.credited).toBe(false); // already confirmed
     expect(await balanceSeconds(uid)).toBe(43200);
     expect((await txnsFor(uid)).length).toBe(1);
@@ -91,6 +94,6 @@ describe("purchase rows", () => {
     const p = await createPurchase(uid, 12, "btc", "nx");
     const stored = await getPurchase(p.id);
     expect(stored?.seconds).toBe(43200);
-    expect(stored?.amount_usd_cents).toBe(6253);
+    expect(stored?.amount_usd_cents).toBe(priceUsdCents(12));
   });
 });

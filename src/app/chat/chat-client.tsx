@@ -7,7 +7,7 @@ import LowBalanceToast from "@/components/chat/low-balance-toast";
 import MessageList from "@/components/chat/message-list";
 import ProfilePanel from "@/components/chat/profile-panel";
 import ProfileSettingsModal from "@/components/chat/profile-settings-modal";
-import { LOW_BALANCE_SECONDS } from "@/components/chat/types";
+import { balanceState, promptsPurchase } from "@/lib/balance-state";
 import type { Tier } from "@/lib/payment-display";
 import { useChatSession } from "@/app/chat/use-chat-session";
 import { useAccountSettings } from "@/app/chat/use-account-settings";
@@ -45,7 +45,7 @@ export default function ChatClient({
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const {
-    chats, chatId, messages, input, setInput, streaming, status,
+    chats, chatId, messages, input, setInput, streaming, phase,
     openChat, newChat, deleteChat, send,
   } = useChatSession({
     setError,
@@ -66,10 +66,12 @@ export default function ChatClient({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, status]);
+  }, [messages, phase]);
 
   /** Which picture to render: uploaded one wins, then the linked provider's. */
   const avatarSrc = avatar ?? linkedAvatar;
+  /** One reading of the balance: the banner and the sidebar chip share it. */
+  const balanceReadout = balanceState(balance);
 
   return (
     <div className={`chat-shell${sidebarOpen ? " sidebar-open" : ""}`}>
@@ -138,10 +140,10 @@ export default function ChatClient({
           <div className="chat-topbar-title">Chat</div>
         </div>
         {/* Low-balance banner: top of the chat container, full width. */}
-        {balance !== null && balance < LOW_BALANCE_SECONDS && !lowToastDismissed && (
+        {balance !== null && promptsPurchase(balanceReadout) && !lowToastDismissed && (
           <LowBalanceToast balance={balance} onBuy={() => setBuyOpen(true)} onDismiss={() => setLowToastDismissed(true)} />
         )}
-        <MessageList messages={messages} status={status} error={error} streaming={streaming} bottomRef={bottomRef} />
+        <MessageList messages={messages} phase={phase} error={error} streaming={streaming} bottomRef={bottomRef} />
         <Composer input={input} setInput={setInput} streaming={streaming} onSend={send} />
       </section>
 

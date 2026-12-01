@@ -3,12 +3,13 @@ import { requireUser, unauthorized } from "@/lib/route-session";
 import { balanceSeconds } from "@/lib/credits";
 import { ensureModelUp, modelChat } from "@/lib/inference";
 import {
-  openAiSseDelta,
   openBilledRequest,
   persistAssistantMessage,
+  pumpOpenAiSse,
 } from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
 import { historyBudgets, trimHistory } from "@/lib/chat/chat-history";
+import type { StreamPhase } from "@/lib/chat/stream-phase";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
 
@@ -100,7 +101,14 @@ export async function POST(req: Request) {
       };
       const startedAt = Date.now();
       let assistantContent = "";
-      let sentThinking = false; // one "thinking" status per reasoning burst
+      let phase: StreamPhase | null = null;
+      // One event per transition: repeated warmup polls must not flood the
+      // client, and moving off a phase clears its note.
+      const setPhase = (next: StreamPhase) => {
+        if (next === phase) return;
+        phase = next;
+        send("phase", { phase: next });
+      };
 
       const cleanup = async () => {
         await streamCleanup(async (billed) => {
@@ -131,12 +139,11 @@ export async function POST(req: Request) {
       };
 
       try {
-        // 1) Model warmup with live status events (a cold container takes a
-        //     while to load weights).
-        await ensureModelUp(
-          (msg) => send("status", { status: msg }),
-          bs.aborter.signal,
-        );
+        // 1) Model warmup: nothing is billed until startMetering(), so the
+        //    page may say so while the poll runs. The poll reports one line per
+        //    attempt and every attempt is the same phase, so the first report
+        //    emits it and the rest dedupe.
+        await ensureModelUp(() => setPhase("warmup"), bs.aborter.signal);
 
         // 2) Stream from Modal (OpenAI-compatible /v1/chat/completions).
         const upstreamRes = await modelChat(history, bs.aborter.signal);
@@ -160,38 +167,32 @@ export async function POST(req: Request) {
 
         // Billing starts here — warmup time is free for the user; the
         // page-open meter freezes (the stream meter owns these seconds).
+        // Every second from here is billed, including the wait before the
+        // first delta arrives, so the wait must stop calling itself free.
         bs.startMetering();
+        setPhase("thinking");
 
-        const reader = upstreamRes.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            const delta = openAiSseDelta(line);
-            if (!delta) continue;
-            if (delta.content) {
-              if (sentThinking) {
-                sentThinking = false;
-                send("status", { status: "ready" }); // clears the thinking status line
-              }
-              assistantContent += delta.content;
-              send("token", { text: delta.content });
-            } else if (delta.reasoning_content && !sentThinking) {
-              // The Modal qwen38 server (Qwen3.8-Flash-Next) answers with
-              // thinking enabled, so replies can open with reasoning_content
-              // deltas before the first content token. Show one status line so
-              // the wait reads as activity; never persist reasoning into the
-              // message.
-              sentThinking = true;
-              send("status", { status: "model is thinking" });
-            }
-          }
-        }
+        const reader = upstreamRes.body;
+        assistantContent = await pumpOpenAiSse(reader, {
+          signal: bs.aborter.signal,
+          onDelta: (delta) => {
+            // reasoning_content is ignored on purpose: the phase is already
+            // `thinking` from the moment the meter started, so a reasoning
+            // burst changes nothing, and reasoning is never persisted.
+            if (!delta.content) return;
+            // `answering` has no note: the answer is the activity now, so
+            // entering it clears whatever the wait said.
+            setPhase("answering");
+            send("token", { text: delta.content });
+          },
+          onError: (e) => {
+            send("error", { message: e.message });
+            logger.error("chat stream failed", {
+              chatId: effectiveChatId,
+              error: e.message,
+            });
+          },
+        });
         cleanup();
       } catch (e) {
         send("error", { message: (e as Error).message });

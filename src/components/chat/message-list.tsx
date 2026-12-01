@@ -1,20 +1,24 @@
 import type { RefObject } from "react";
 import type { Message } from "./types";
+import { streamPhaseCopy, type StreamPhase } from "@/lib/chat/stream-phase";
 
-/** The scrolling transcript: empty state, bubbles, status/error notes. */
+/** The scrolling transcript: empty state, bubbles, phase/error notes. */
 export default function MessageList({
   messages,
-  status,
+  phase,
   error,
   streaming,
   bottomRef,
 }: {
   messages: Message[];
-  status: string | null;
+  phase: StreamPhase | null;
   error: string;
   streaming: boolean;
   bottomRef: RefObject<HTMLDivElement | null>;
 }) {
+  // The note for the current phase, or nothing. `answering` and an unknown
+  // phase both read as null: the transcript already shows the activity.
+  const note = streamPhaseCopy(phase);
   return (
     <div className="chat-scroll">
       <div className="message-col">
@@ -29,7 +33,7 @@ export default function MessageList({
             </div>
           </div>
         ))}
-        {status && <div className="muted msg-note">⏳ {status} — the model is waking up; the first reply can take a minute. Nothing is charged until it starts answering.</div>}
+        {note && <div className="muted msg-note">⏳ {note}</div>}
         {error && <div className="error msg-note">{error}</div>}
         <div ref={bottomRef} />
       </div>

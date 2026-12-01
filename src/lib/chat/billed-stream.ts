@@ -358,7 +358,13 @@ export class BilledStream {
     clearTimeout(this.stopLoss);
     let billed = 0;
     try {
-      billed = this.meter?.stop() ?? 0;
+      // The stop-loss timer fires at the starting balance, but the meter
+      // rounds up: a 1-second balance measured at 1.0-1.99 s stops at 2. The
+      // guard would then refuse the debit and skip the transcript row for a
+      // stream that really ran. Bill at most what the stop-loss allowed, in
+      // whole seconds, so teardown always completes and no account overdraws.
+      const cap = Math.max(0, Math.floor(this.p.balance));
+      billed = Math.min(this.meter?.stop() ?? 0, cap);
       if (billed > 0) await debit(this.p.userId, billed, this.p.debitRef);
       // Unfreeze the page-open clock at now() — stream time was billed by the
       // stream meter above, so no window is charged twice.

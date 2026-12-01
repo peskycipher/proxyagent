@@ -1,15 +1,15 @@
 import { z } from "zod";
 import { requireUser, unauthorized } from "@/lib/route-session";
 import { balanceSeconds } from "@/lib/credits";
-import { ensureModelUp, modelChat, touchModelActivity } from "@/lib/inference";
+import { ensureModelUp, modelChat } from "@/lib/inference";
 import {
-  openAiSseDelta,
   openBilledRequest,
   persistAssistantMessage,
+  pumpOpenAiSse,
 } from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
-import { gpuBalance } from "@/lib/gpu/store";
 import { historyBudgets, trimHistory } from "@/lib/chat/chat-history";
+import type { StreamPhase } from "@/lib/chat/stream-phase";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
 
@@ -51,7 +51,7 @@ export async function POST(req: Request) {
     debitRef: (id) => `chat:${id}`,
   });
   if (request instanceof Response) return request;
-  const { gpu, stream: bs, cleanup: streamCleanup } = request;
+  const { stream: bs, cleanup: streamCleanup } = request;
 
   if (!chatRow) {
     await db.run(
@@ -94,14 +94,28 @@ export async function POST(req: Request) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      // The client can vanish at any moment (navigation, new chat, closed tab);
+      // after that the controller is closed and every enqueue throws. Frames
+      // are best-effort — billing and teardown must still run, exactly once.
       const send = (event: string, data: unknown) => {
-        controller.enqueue(
-          encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
-        );
+        try {
+          controller.enqueue(
+            encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+          );
+        } catch {
+          /* client already gone */
+        }
       };
       const startedAt = Date.now();
       let assistantContent = "";
-      let sentThinking = false; // one "thinking" status per reasoning burst
+      let phase: StreamPhase | null = null;
+      // One event per transition: repeated warmup polls must not flood the
+      // client, and moving off a phase clears its note.
+      const setPhase = (next: StreamPhase) => {
+        if (next === phase) return;
+        phase = next;
+        send("phase", { phase: next });
+      };
 
       const cleanup = async () => {
         await streamCleanup(async (billed) => {
@@ -114,9 +128,7 @@ export async function POST(req: Request) {
           send("done", {
             billedSeconds: billed,
             chatId: effectiveChatId,
-            balanceSeconds: gpu
-              ? await gpuBalance(userId, gpu.clusterId)
-              : await balanceSeconds(userId),
+            balanceSeconds: await balanceSeconds(userId),
           });
           track("chat.completed", {
             "app.user.id": userId,
@@ -134,21 +146,14 @@ export async function POST(req: Request) {
       };
 
       try {
-        // 1) Model warmup with live status events (pod start can take minutes).
-        //     A dedicated instance is already up — no warmup poll.
-        if (!gpu) {
-          await ensureModelUp(
-            (msg) => send("status", { status: msg }),
-            bs.aborter.signal,
-          );
-        }
+        // 1) Model warmup: nothing is billed until startMetering(), so the
+        //    page may say so while the poll runs. The poll reports one line per
+        //    attempt and every attempt is the same phase, so the first report
+        //    emits it and the rest dedupe.
+        await ensureModelUp(() => setPhase("warmup"), bs.aborter.signal);
 
-        // 2) Stream from the active provider (OpenAI-compatible /v1/chat/completions).
-        const upstreamRes = await modelChat(
-          history,
-          bs.aborter.signal,
-          gpu ? { base: gpu.base, apiKey: gpu.apiKey, model: gpu.model } : undefined,
-        );
+        // 2) Stream from Modal (OpenAI-compatible /v1/chat/completions).
+        const upstreamRes = await modelChat(history, bs.aborter.signal);
         if (!upstreamRes.ok || !upstreamRes.body) {
           logger.error("model upstream error", {
             chatId: effectiveChatId,
@@ -161,7 +166,6 @@ export async function POST(req: Request) {
           send("error", {
             message: `model upstream error ${upstreamRes.status}`,
           });
-          cleanup();
           return;
         }
 
@@ -169,49 +173,41 @@ export async function POST(req: Request) {
 
         // Billing starts here — warmup time is free for the user; the
         // page-open meter freezes (the stream meter owns these seconds).
+        // Every second from here is billed, including the wait before the
+        // first delta arrives, so the wait must stop calling itself free.
         bs.startMetering();
+        setPhase("thinking");
 
-        const reader = upstreamRes.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          // Dedicated: the BilledStream heartbeat owns the idle-deadline
-          // touch — a DO call per chunk would hammer the actor.
-          if (!gpu) touchModelActivity();
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            const delta = openAiSseDelta(line);
-            if (!delta) continue;
-            if (delta.content) {
-              if (sentThinking) {
-                sentThinking = false;
-                send("status", { status: "ready" }); // clears the thinking status line
-              }
-              assistantContent += delta.content;
-              send("token", { text: delta.content });
-            } else if (delta.reasoning_content && !sentThinking) {
-              // The Modal qwen38 server (Qwen3.8-Flash-Next) answers with
-              // thinking enabled, so replies can open with reasoning_content
-              // deltas before the first content token. Show one status line so
-              // the wait reads as activity; never persist reasoning into the
-              // message.
-              sentThinking = true;
-              send("status", { status: "model is thinking" });
-            }
-          }
-        }
-        cleanup();
+        assistantContent = await pumpOpenAiSse(upstreamRes.body, {
+          signal: bs.aborter.signal,
+          onDelta: (delta) => {
+            // reasoning_content is ignored on purpose: the phase is already
+            // `thinking` from the moment the meter started, so a reasoning
+            // burst changes nothing, and reasoning is never persisted.
+            if (!delta.content) return;
+            // `answering` has no note: the answer is the activity now, so
+            // entering it clears whatever the wait said.
+            setPhase("answering");
+            send("token", { text: delta.content });
+          },
+          onError: (e) => {
+            send("error", { message: e.message });
+            logger.error("chat stream failed", {
+              chatId: effectiveChatId,
+              error: e.message,
+            });
+          },
+        });
       } catch (e) {
         send("error", { message: (e as Error).message });
         logger.error("chat stream failed", {
           chatId: effectiveChatId,
           error: (e as Error).message,
         });
-        cleanup();
+      } finally {
+        // Every exit — done, upstream error, read failure, client disconnect —
+        // bills, persists, and releases the lock exactly once.
+        await cleanup();
       }
     },
     cancel() {

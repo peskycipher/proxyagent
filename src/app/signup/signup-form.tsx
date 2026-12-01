@@ -6,7 +6,70 @@ import Link from "next/link";
 import { signIn } from "next-auth/react";
 import GitHubMark from "@/components/github-mark";
 import GoogleMark from "@/components/google-mark";
-import Turnstile from "@/components/turnstile";
+import Turnstile, { type CaptchaTokenSource } from "@/components/turnstile";
+
+/** Credentials sign-in result the flow reacts to. */
+type SignInResult = { error?: string } | undefined;
+
+/**
+ * Create the account, then sign in. The signup token is spent by siteverify,
+ * so with captcha enabled a fresh solve is requested from the live widget; the
+ * returned destination is where the browser goes next.
+ */
+export async function signUpThenSignIn({
+  email,
+  password,
+  captchaToken,
+  captcha,
+  signup,
+  signInWithCredentials,
+}: {
+  email: string;
+  password: string;
+  /** Token already solved for the signup request; "" when captcha is off. */
+  captchaToken: string;
+  /** The live widget; null when captcha is not configured. */
+  captcha: CaptchaTokenSource | null;
+  /** POSTs the signup; resolves to the response. */
+  signup: (body: Record<string, string>) => Promise<Response>;
+  /** Signs in with the credentials and the fresh token. */
+  signInWithCredentials: (body: {
+    email: string;
+    password: string;
+    turnstileToken: string;
+    redirect: false;
+  }) => Promise<SignInResult>;
+}): Promise<{ destination: string; error?: string }> {
+  const res = await signup({
+    email,
+    password,
+    ...(captchaToken ? { turnstileToken: captchaToken } : {}),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return { destination: "", error: body.error ?? "Signup failed" };
+  }
+  // Auto sign-in. The signup token was consumed by siteverify above, so when
+  // captcha is on, ask the live widget for a fresh solve before signing in.
+  let signInToken = "";
+  if (captcha) {
+    try {
+      signInToken = await captcha.requestToken();
+    } catch {
+      // No fresh solve (timeout or the widget is gone). The account exists, so
+      // finish at /login, whose widget starts fresh.
+      return { destination: "/login" };
+    }
+  }
+  const signInRes = await signInWithCredentials({
+    email,
+    password,
+    turnstileToken: signInToken,
+    redirect: false,
+  });
+  if (signInRes?.error) return { destination: "/login" };
+  return { destination: "/portal" };
+}
 
 export default function SignupForm({
   oauth,
@@ -19,38 +82,12 @@ export default function SignupForm({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [captchaToken, setCaptchaToken] = useState("");
-  const [resetSignal, setResetSignal] = useState(0);
-  const tokenRef = useRef("");
+  const captcha = useRef<CaptchaTokenSource>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const captchaRequired = Boolean(turnstileSiteKey);
   const captchaOk = !captchaRequired || Boolean(captchaToken);
-
-  function takeToken() {
-    const t = tokenRef.current;
-    tokenRef.current = "";
-    setCaptchaToken("");
-    return t;
-  }
-
-  /** Wait for a fresh solve after the previous token was consumed. */
-  function awaitFreshToken(ms: number): Promise<string> {
-    if (tokenRef.current) return Promise.resolve(tokenRef.current);
-    setResetSignal((n) => n + 1);
-    return new Promise((resolve) => {
-      const started = Date.now();
-      const iv = setInterval(() => {
-        if (tokenRef.current) {
-          clearInterval(iv);
-          resolve(tokenRef.current);
-        } else if (Date.now() - started > ms) {
-          clearInterval(iv);
-          resolve("");
-        }
-      }, 150);
-    });
-  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -60,41 +97,36 @@ export default function SignupForm({
     }
     setBusy(true);
     setError("");
-    const res = await fetch("/api/auth/signup", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, password, ...(captchaToken ? { turnstileToken: takeToken() } : {}) }),
+    // A missing widget is a rejected request, never a silent empty token.
+    const tokenSource: CaptchaTokenSource = captcha.current ?? {
+      requestToken: () => Promise.reject(new Error("captcha widget is not ready")),
+    };
+    const result = await signUpThenSignIn({
+      email,
+      password,
+      captchaToken: captchaToken ? takeToken() : "",
+      captcha: captchaRequired ? tokenSource : null,
+      signup: (body) =>
+        fetch("/api/auth/signup", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      signInWithCredentials: (body) => signIn("credentials", body),
     });
-    if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      setError(body.error ?? "Signup failed");
+    if (result.error) {
+      setError(result.error);
       setBusy(false);
       return;
     }
-    // Auto sign-in. The signup token was consumed by siteverify above, so when
-    // captcha is on, mint a fresh one (widget reset) before signing in.
-    let signInToken = "";
-    if (captchaRequired) {
-      signInToken = await awaitFreshToken(10000);
-      if (!signInToken) {
-        // Couldn't get a fresh solve in time — finish at /login (its widget is
-        // fresh anyway).
-        router.push("/login");
-        return;
-      }
-    }
-    const signInRes = await signIn("credentials", {
-      email,
-      password,
-      ...(signInToken ? { turnstileToken: signInToken } : {}),
-      redirect: false,
-    });
-    if (signInRes?.error) {
-      router.push("/login");
-      return;
-    }
-    router.push("/portal");
-    router.refresh();
+    router.push(result.destination);
+    if (result.destination === "/portal") router.refresh();
+  }
+
+  function takeToken() {
+    const t = captchaToken;
+    setCaptchaToken("");
+    return t;
   }
 
   return (
@@ -132,13 +164,10 @@ export default function SignupForm({
           <input className="input" type="email" placeholder="Email" name="email" id="signup-email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
           <input className="input" type="password" placeholder="Password (min 8 chars)" name="password" id="signup-password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} />
           <Turnstile
+            ref={captcha}
             siteKey={turnstileSiteKey}
             action="signup"
-            resetSignal={resetSignal}
-            onToken={(t) => {
-              tokenRef.current = t;
-              setCaptchaToken(t);
-            }}
+            onToken={setCaptchaToken}
           />
           {error && <div className="error">{error}</div>}
           <button className="btn btn-primary" disabled={busy || !captchaOk} type="submit">{busy ? "Creating…" : "Create account"}</button>

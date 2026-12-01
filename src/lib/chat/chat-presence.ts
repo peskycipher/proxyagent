@@ -97,22 +97,6 @@ export async function openTick(userId: string, now: number): Promise<number> {
   return advanceAndBill(userId, startedAt, now, elapsed);
 }
 
-/**
- * Dedicated-rental tick: the user pays instance uptime, not page-open time,
- * so the shared clock is advanced WITHOUT debiting (a later return to the
- * shared pod must not retroactively bill the rental window).
- */
-export async function openTickHold(userId: string, now: number): Promise<number> {
-  const startedAt = await getOpenBilledAt(userId);
-  if (startedAt === null) {
-    await setOpenBilledAt(userId, now);
-    return balanceSeconds(userId);
-  }
-  if (activeStreams.has(userId)) return balanceSeconds(userId);
-  await claimClock(userId, startedAt, now);
-  return balanceSeconds(userId);
-}
-
 async function advanceAndBill(
   userId: string,
   startedAt: number,

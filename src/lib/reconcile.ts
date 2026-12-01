@@ -1,6 +1,6 @@
 import { coinToUsd, getGatewayLogs, usdCentsFromConvertJson } from "@/lib/gateway";
+import { BTCPAY_COINS, btcpayConfig, invoiceStatus } from "@/lib/btcpay";
 import { confirmPurchase, expirePurchase, getPurchase } from "@/lib/purchases";
-import { fireAutoRent } from "@/lib/gpu/autorent";
 
 /**
  * Webhook-loss reconciliation (CryptAPI docs recommend the logs endpoint as a
@@ -38,6 +38,32 @@ function callbackUrlFor(purchase: { id: string; nonce: string | null }): string 
 export async function reconcilePurchase(purchaseId: string): Promise<ReconcileResult> {
   const purchase = await getPurchase(purchaseId);
   if (!purchase || purchase.status !== "pending" || !purchase.address_in) return "skipped";
+
+  // BTCPay coins settle through their own invoice, whose id is the stored
+  // gateway_ref. Poll it when the webhook never arrived.
+  if (BTCPAY_COINS.includes(purchase.coin)) {
+    const cfg = btcpayConfig();
+    if (!cfg || !purchase.gateway_ref) return "skipped";
+    const now = Date.now();
+    if (now - purchase.created_at < RECONCILE_AFTER_MS) return "skipped";
+    const last = lastAttemptAt.get(purchaseId) ?? 0;
+    if (now - last < MIN_ATTEMPT_INTERVAL_MS) return "skipped";
+    lastAttemptAt.set(purchaseId, now);
+
+    const inv = await invoiceStatus(cfg, purchase.gateway_ref);
+    if (!inv) return "pending";
+    if (inv.status === "Settled") {
+      const settled = Math.round(Number(inv.amount) * 100);
+      await confirmPurchase(purchaseId, `btcpay:${purchase.gateway_ref}`,
+        Number.isFinite(settled) ? settled : undefined);
+      return (await getPurchase(purchaseId))?.status === "underpaid" ? "underpaid" : "confirmed";
+    }
+    if (inv.status === "Expired" || inv.status === "Invalid") {
+      await expirePurchase(purchaseId);
+      return "expired";
+    }
+    return "pending";
+  }
 
   const now = Date.now();
   const age = now - purchase.created_at;
@@ -81,16 +107,7 @@ export async function reconcilePurchase(purchaseId: string): Promise<ReconcileRe
       const usd = await coinToUsd(purchase.coin, latest.valueCoin);
       if (usd !== null) receivedUsdCents = Math.round(usd * 100);
     }
-    // Tie the fire to the confirmPurchase RETURN, exactly as the webhook
-    // branch does: `credited === true` means THIS call won the status flip.
-    // Deciding from the re-read status instead would also fire for a LOSER of
-    // a concurrent webhook confirm (loser sees credited:false, purchases.ts
-    // loser branch) — and both racing paths would then rent the same purchase.
-    const result = await confirmPurchase(purchase.id, uuid ?? `reconcile:${latest.txidIn}`, receivedUsdCents);
-    if (result?.credited) {
-      // Fire-and-forget: rental failure is logged; the response still returns.
-      await fireAutoRent(purchase.user_id, purchase.id);
-    }
+    await confirmPurchase(purchase.id, uuid ?? `reconcile:${latest.txidIn}`, receivedUsdCents);
     const settled = await getPurchase(purchaseId);
     return receivedUsdCents !== undefined && settled?.status === "underpaid"
       ? "underpaid"

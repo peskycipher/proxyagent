@@ -1,7 +1,7 @@
 # Implementation Plan: Metered LLM Chat Service ("proxy-agent")
 
 Date: 2026-09-22
-Status: Approved design, pending execution
+Status: Superseded. The service now runs on Modal and time credits are the only product. This plan records the original RunPod-era design and its file paths no longer exist.
 
 ## Spec (decided)
 

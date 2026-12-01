@@ -5,7 +5,7 @@ import { logger } from "@/lib/logger";
  *
  * Events go out as structured JSON through the logger; Cloudflare's Workers
  * Logs OTLP export delivers them to Honeycomb, which parses JSON bodies into
- * queryable columns. Chat completion / billing, purchases, pod warmup, and
+ * queryable columns. Chat completion / billing, purchases, model warmup, and
  * auth events are all queryable with `app.event = <name>`.
  *
  * Do not log PII (emails, message content) through this channel.

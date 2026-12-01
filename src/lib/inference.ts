@@ -1,51 +1,104 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { ensurePodUp, ensureLlamaHealthy } from "@/lib/pod";
-import { podControl } from "@/lib/pod/control";
-import { llamaBase } from "@/lib/vast";
-import { hasSharedLifecycle } from "@/lib/provider";
 import { track } from "@/lib/telemetry";
 
-function llamaHeaders(): Record<string, string> {
-  return {
-    "content-type": "application/json",
-    ...(process.env.LLAMA_API_KEY ? { Authorization: `Bearer ${process.env.LLAMA_API_KEY}` } : {}),
-  };
+/**
+ * The model backend: llama.cpp served by Modal.
+ *
+ * Modal scales its app to zero on its own side, so there is no instance
+ * lifecycle here. This module only polls llama-server /health at the endpoint
+ * configured by LLAMA_SERVER_URL.
+ */
+
+const WARMUP_TIMEOUT_MS = () => Number(process.env.POD_WARMUP_TIMEOUT_SECONDS || 300) * 1000;
+
+/** llama-server base URL, e.g. https://<app>--qwen38-flash-next-serve.modal.run. */
+export function llamaBase(): string {
+  return (process.env.LLAMA_SERVER_URL || "").replace(/\/$/, "");
 }
 
 /**
- * Ensures the model backend is ready to accept the request; reports progress
- * via onStatus. A vast instance named in VAST_*: start the pod and
- * poll llama-server /health (see lib/pod.ts). Modal and the static direct
- * setup: only poll /health — Modal scales itself, and the proxy holds the
- * request while the server is cold.
+ * Authorization for the model backend: the one place the llama-server
+ * --api-key (LLAMA_API_KEY) becomes a bearer header. Empty when the key is
+ * unset, so an unauthenticated backend receives no auth header at all.
+ */
+export function llamaAuthHeaders(): Record<string, string> {
+  const key = process.env.LLAMA_API_KEY;
+  return key ? { authorization: `Bearer ${key}` } : {};
+}
+
+function llamaHeaders(): Record<string, string> {
+  return { "content-type": "application/json", ...llamaAuthHeaders() };
+}
+
+/** llama.cpp llama-server health check at the configured base. */
+export async function llamaHealthy(): Promise<boolean> {
+  const base = llamaBase();
+  if (!base) return false;
+  try {
+    const res = await fetch(`${base}/health`, {
+      headers: llamaAuthHeaders(),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return false;
+    const body = (await res.json().catch(() => null)) as { status?: string } | null;
+    return body?.status === "ok" || res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Polls llama-server /health until it answers, reporting progress via
+ * onStatus. Resolves only once the server is healthy — a container that is
+ * starting but still loading weights is not "up".
  */
 export async function ensureModelUp(
   onStatus?: (msg: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (hasSharedLifecycle()) return ensurePodUp(onStatus, signal);
-  return ensureLlamaHealthy(onStatus, signal);
+  const deadline = Date.now() + WARMUP_TIMEOUT_MS();
+  for (;;) {
+    if (signal?.aborted) {
+      throw new Error("client disconnected during model warmup");
+    }
+    if (await llamaHealthy()) {
+      onStatus?.("ready");
+      return;
+    }
+    if (Date.now() > deadline) {
+      // A cold backend that is still starting is slow, not broken. Say so:
+      // nothing was billed (billing starts at the first token), so the retry
+      // is free, and "timed out" made users think the service had failed.
+      throw new Error(
+        "the model is still starting up — nothing was charged. Send again in a moment, or retry and it will usually succeed.",
+      );
+    }
+    onStatus?.("model_loading");
+    await sleep(3000);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 /**
- * Chat-landing warmup: when a user lands on /chat, check whether the model
- * backend is up and start it if it is off, so their first chat message
- * doesn't pay the cold start. Cheaper than warming on login — visitors who
- * never intend to chat don't start the pod. Fire-and-forget — the page
- * render must never block or fail on pod control. On the deployed worker
- * the in-flight warmup is attached via ctx.waitUntil so it survives the
- * page response; in `next dev` (no worker context) it runs on the
- * standalone promise.
+ * Chat-landing warmup: when a user lands on /chat, poll the model backend so
+ * their first chat message doesn't pay the cold start. Fire-and-forget — the
+ * page render must never block or fail on it. On the deployed worker the
+ * in-flight warmup is attached via ctx.waitUntil so it survives the page
+ * response; in `next dev` (no worker context) it runs on the standalone
+ * promise.
  */
 export function warmModelOnChatLanding(): void {
   const p = (async (): Promise<void> => {
     try {
       await ensureModelUp();
-      track("pod.post_login_warmup_complete", { "app.pod.warmup_trigger": "chat_landing" });
+      track("model.post_login_warmup_complete", { "app.model.warmup_trigger": "chat_landing" });
     } catch (e) {
-      track("pod.post_login_warmup_failed", {
-        "app.pod.warmup_trigger": "chat_landing",
-        "app.pod.error": (e as Error).message.slice(0, 120),
+      track("model.post_login_warmup_failed", {
+        "app.model.warmup_trigger": "chat_landing",
+        "app.model.error": (e as Error).message.slice(0, 120),
       });
     }
   })();
@@ -56,46 +109,20 @@ export function warmModelOnChatLanding(): void {
   }
 }
 
-/** Streams an OpenAI-compatible chat completion from the active provider.
- * `target` overrides the shared endpoint with the user's dedicated instance
- * (learned vast ip:port + per-instance API key + served alias). */
+/** Streams an OpenAI-compatible chat completion from the served model. */
 export async function modelChat(
   messages: Array<{ role: string; content: string }>,
   signal: AbortSignal,
-  target?: { base: string; apiKey: string; model: string },
 ): Promise<Response> {
   // llama.cpp ≥0.5.0-dev rejects requests without an explicit model name
   // ("model name is missing from the request"). The value must match the
-  // instance's llama-server --alias (LLAMA_MODEL_ID), else "model not found".
-  const model = target?.model ?? process.env.LLAMA_MODEL_ID;
+  // server's --alias (LLAMA_MODEL_ID), else "model not found".
+  const model = process.env.LLAMA_MODEL_ID;
   const body = JSON.stringify(model ? { stream: true, model, messages } : { stream: true, messages });
-  const base = target ? target.base : await llamaBase();
-  const headers = target
-    ? { "content-type": "application/json", Authorization: `Bearer ${target.apiKey}` }
-    : llamaHeaders();
-  return fetch(`${base}/v1/chat/completions`, {
+  return fetch(`${llamaBase()}/v1/chat/completions`, {
     method: "POST",
-    headers,
+    headers: llamaHeaders(),
     body,
     signal,
   });
-}
-
-/**
- * Activity and stream leases. Meaningful only when there is a pod to stop, so
- * the provider gate lives here, once, rather than being re-tested by a wrapper
- * per call. Every call is fire-and-forget: the controller swallows its own
- * errors, and a control-plane hiccup must never fail a chat request.
- */
-export function touchModelActivity(): void {
-  if (hasSharedLifecycle()) void podControl().touchActivity();
-}
-export function beginModelStream(userId: string): void {
-  if (hasSharedLifecycle()) void podControl().beginStream(userId);
-}
-export function renewModelStream(userId: string): void {
-  if (hasSharedLifecycle()) void podControl().renewStream(userId);
-}
-export function endModelStream(userId: string): void {
-  if (hasSharedLifecycle()) void podControl().endStream(userId);
 }

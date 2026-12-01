@@ -76,7 +76,9 @@ type BetterSqlite3Ctor = new (file: string, options?: unknown) => SqliteDb;
 async function openLocalDb(): Promise<SqliteDb> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const Database = require("better-sqlite3") as BetterSqlite3Ctor;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const path = require("node:path") as typeof import("node:path");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const fs = require("node:fs") as typeof import("node:fs");
   const file = process.env.APP_DB_PATH || process.env.DB_PATH || path.join(process.cwd(), "data", "app.db");
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -166,26 +168,6 @@ export function sqlStatements(sql: string): string[] {
  * declaration. Both drivers run this same sequence.
  */
 
-/**
- * Tables this application requires. Kept beside the declaration so a boot can
- * compare the two; a table missing here is a bug in this file, not in a
- * deployment.
- */
-export const DECLARED_TABLES = [
-  "users",
-  "purchases",
-  "credit_txns",
-  "chats",
-  "messages",
-  "app_seeds",
-  "chat_locks",
-  "linked_accounts",
-  "offered_models",
-  "gpu_balances",
-  "user_pods",
-  "gpu_start_leases",
-] as const;
-
 /** "Already applied", the only failure a boot may ignore. */
 function isAlreadyApplied(e: unknown): boolean {
   const message = e instanceof Error ? e.message : String(e);
@@ -198,16 +180,8 @@ function reportFailed(sql: string, e: unknown): void {
 }
 
 /**
- * Every statement a boot must run, in order: the declaration, then the ordered
- * changes. One list, so the two drivers cannot disagree about what "up to
- * date" means.
- */
-export function declarationStatements(): string[] {
-  return [...sqlStatements(SCHEMA), ...MIGRATIONS];
-}
-
-/**
- * Apply the declaration in order, tolerating only "already applied".
+ * Apply the declaration, then the compatibility pass, tolerating only
+ * "already applied".
  *
  * Sequential, never `Promise.all`: dependent DDL (create a table, then add a
  * column to it) has no order guarantee across separate requests. Not one batch
@@ -221,7 +195,7 @@ export function declarationStatements(): string[] {
  * query instead of logging.
  */
 async function applyDeclaration(run: (sql: string) => Promise<unknown>): Promise<void> {
-  for (const sql of declarationStatements()) {
+  for (const sql of [...sqlStatements(SCHEMA), ...COMPATIBILITY_PASS]) {
     try {
       await run(sql);
     } catch (e) {
@@ -267,13 +241,17 @@ function ensureD1Schema(d1: D1Like): Promise<unknown> {
 }
 
 /**
- * Ordered changes applied on top of SCHEMA: schema only, never data. A seed
- * here would be policy carried in a statement list and replayed on every boot,
- * which is why the operator seed lives beside this list rather than inside it.
- * Exported so the migration pass can be exercised through the module's
- * interface (replay on a warm database).
+ * Ordered changes for databases that predate a column. Every one of these
+ * columns is already in the declaration; this pass exists because
+ * `CREATE TABLE IF NOT EXISTS` leaves an older table alone, and
+ * `ALTER TABLE ADD COLUMN` is the only way to add a column to it.
+ *
+ * The username index stays here for the same reason: on a database that
+ * predates the column it must run after the column exists, and an index
+ * statement before its column fails. On a fresh database it is the only
+ * declaration of that index.
  */
-export const MIGRATIONS = [
+const COMPATIBILITY_PASS = [
   "ALTER TABLE purchases ADD COLUMN nonce TEXT",
   // Page-open metering clock (ms timestamp of last presence billing tick).
   "ALTER TABLE users ADD COLUMN open_billed_at INTEGER",
@@ -281,31 +259,12 @@ export const MIGRATIONS = [
   "ALTER TABLE users ADD COLUMN avatar TEXT",
   // Optional public username (unique among set values, case-insensitive).
   "ALTER TABLE users ADD COLUMN username TEXT",
-  // Uniqueness is enforced only for non-NULL usernames. This stays in the
-  // ordered list rather than the declaration: a database that predates the
-  // column must add it first, and an index statement before its column fails.
+  // Uniqueness is enforced only for non-NULL usernames.
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
   // Provider profile picture URL captured at link time (avatar fallback).
   "ALTER TABLE linked_accounts ADD COLUMN provider_picture TEXT",
-  // Per-GPU credit packs: purchases carry the cluster they price against,
-  // seconds land in gpu_balances instead of the shared users.balance_seconds.
-  "ALTER TABLE purchases ADD COLUMN cluster_id TEXT",
-  // The My GPU model the buyer selected: auto-rent serves this model
-  // (falling back to the cluster default when unset) after confirmation.
-  "ALTER TABLE purchases ADD COLUMN model_id TEXT",
-  // Which offered model the rental serves (an admin-added repo, not just the built-in).
-  "ALTER TABLE user_pods ADD COLUMN model_id TEXT",
-  // Buying rental hours starts a billing box only when the buyer asked for it.
-  "ALTER TABLE purchases ADD COLUMN autorent INTEGER NOT NULL DEFAULT 0",
-  // Account role. New rows get 'standard' from the column default; the seed
-  // below pins the operator account to 'admin' (idempotent).
-  "ALTER TABLE users ADD COLUMN account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin'))",
   "ALTER TABLE chat_locks ADD COLUMN token TEXT NOT NULL DEFAULT ''",
-  // Per-user start reservation: exactly one lifecycle.start creates at a time
-  // (two racing purchases both see the pod off; the loser must not create).
-  "CREATE TABLE IF NOT EXISTS gpu_start_leases (\n  user_id TEXT PRIMARY KEY REFERENCES users(id),\n  lease_id TEXT NOT NULL,\n  expires_at INTEGER NOT NULL\n)",
 ];
-
 
 async function getD1(): Promise<D1Like | null> {
   try {
@@ -351,7 +310,6 @@ CREATE TABLE IF NOT EXISTS users (
   open_billed_at INTEGER,
   avatar TEXT,
   username TEXT,
-  account_type TEXT NOT NULL DEFAULT 'standard' CHECK (account_type IN ('standard','admin')),
   created_at INTEGER NOT NULL
 );
 
@@ -366,10 +324,7 @@ CREATE TABLE IF NOT EXISTS purchases (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','expired','underpaid')),
   created_at INTEGER NOT NULL,
   confirmed_at INTEGER,
-  nonce TEXT,
-  model_id TEXT,
-  cluster_id TEXT,
-  autorent INTEGER NOT NULL DEFAULT 0
+  nonce TEXT
 );
 
 CREATE TABLE IF NOT EXISTS credit_txns (
@@ -401,12 +356,6 @@ CREATE INDEX IF NOT EXISTS idx_txns_user ON credit_txns(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, created_at);
 
--- One-shot records of work that must happen exactly once per database.
-CREATE TABLE IF NOT EXISTS app_seeds (
-  name TEXT PRIMARY KEY,
-  applied_at INTEGER NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS chat_locks (
   user_id TEXT PRIMARY KEY REFERENCES users(id),
   -- Opaque owner token: only the stream that acquired the lock may extend or
@@ -429,66 +378,18 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_linked_provider_account ON linked_accounts(provider, provider_account_id);
+`;
 
--- Models the portal's "Model to run" select offers, managed from /admin.
-CREATE TABLE IF NOT EXISTS offered_models (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  hf_repo TEXT,
-  cluster_ids TEXT NOT NULL,
-  config TEXT,
-  created_at INTEGER NOT NULL
-);
-
--- Per-GPU credit packs: prepaid instance-time balances per user+cluster.
-CREATE TABLE IF NOT EXISTS gpu_balances (
-  user_id TEXT NOT NULL REFERENCES users(id),
-  cluster_id TEXT NOT NULL,
-  balance_seconds INTEGER NOT NULL DEFAULT 0 CHECK (balance_seconds >= 0),
-  PRIMARY KEY (user_id, cluster_id)
-);
-
--- The user's dedicated vast.ai instance, 0..1 at a time. Uptime billing
--- advances billed_upto; the UserPodController alarm loop debits gpu_balances
--- and destroys the instance on idle or zero balance (state back to 'off').
-CREATE TABLE IF NOT EXISTS user_pods (
-  user_id TEXT PRIMARY KEY REFERENCES users(id),
-  cluster_id TEXT NOT NULL,
-  instance_id INTEGER,
-  state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off','starting','running')),
-  endpoint TEXT,
-  api_key TEXT,
-  model_id TEXT,
-  billed_upto INTEGER,
-  last_activity_at INTEGER,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
--- Per-user start reservation (startGpuPod): one instance creation at a time
--- while the pod row still reads off. The lease is self-expiring, so a crashed
--- holder cannot wedge future starts.
-CREATE TABLE IF NOT EXISTS gpu_start_leases (
-  user_id TEXT PRIMARY KEY REFERENCES users(id),
-  lease_id TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
-);`;
+const CREATE_TABLE = /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)/i;
 
 /**
- * Promotion statements for the operator flag: a seed, not a schema change.
- *
- * Called when an account is created, because a boot cannot promote an account
- * that does not exist yet. Both statements are no-ops once the marker is
- * claimed, so this cannot re-promote a deliberate demotion. It deliberately
- * does not sit in the migration list: that list is DDL, replayed on every
- * boot, and policy does not belong in a statement array.
+ * Tables this application requires, read off the declaration. A boot compares
+ * this list with the live database; adding a table to SCHEMA is the whole
+ * change, because the declaration is the only list.
  */
-export function operatorSeedStatements(): string[] {
-  return [
-    "UPDATE users SET account_type = 'admin' WHERE email = 'peskycipher@gmail.com' AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
-    "INSERT INTO app_seeds (name, applied_at) SELECT 'operator_admin', CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE EXISTS (SELECT 1 FROM users WHERE email = 'peskycipher@gmail.com') AND NOT EXISTS (SELECT 1 FROM app_seeds WHERE name = 'operator_admin')",
-  ];
-}
+export const DECLARED_TABLES: readonly string[] = sqlStatements(SCHEMA)
+  .map((sql) => CREATE_TABLE.exec(sql)?.[1])
+  .filter((name): name is string => name !== undefined);
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;

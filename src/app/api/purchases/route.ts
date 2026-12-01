@@ -1,10 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { acceptedCoins, convertUsdToCoin, createCharge, getQrcode, payoutWalletFor } from "@/lib/gateway";
-import { createPurchase, attachCharge, GpuPriceUnavailableError } from "@/lib/purchases";
+import { convertUsdToCoin, createCharge, getQrcode, payoutWalletFor, purchasableCoins } from "@/lib/gateway";
+import {
+  BTCPAY_COINS,
+  amountFromSmallestUnit,
+  btcpayConfig,
+  createInvoice,
+  invoicePaymentMethods,
+} from "@/lib/btcpay";
+import { createPurchase, attachCharge } from "@/lib/purchases";
 import { tierFor } from "@/lib/pricing";
-import { clusterById } from "@/lib/gpu/catalog";
 import { logger } from "@/lib/logger";
 import { track } from "@/lib/telemetry";
 import { randomBytes } from "node:crypto";
@@ -12,13 +18,6 @@ import { randomBytes } from "node:crypto";
 const bodySchema = z.object({
   hours: z.number().int(),
   coin: z.string().regex(/^[a-z0-9_]+$/),
-  /** Per-GPU credit pack cluster (shared-pod purchase when absent). */
-  clusterId: z.string().regex(/^[a-z0-9]{3,32}$/).optional(),
-  /** The My GPU model selected in the My GPU modal — served by auto-rent. */
-  modelId: z.string().regex(/^[a-z0-9._-]{4,64}$/).optional(),
-  /** Start the rental as soon as the payment confirms. Off by default: buying
-   *  hours must not begin billing a box the buyer never asked to run. */
-  autorent: z.boolean().optional(),
 });
 
 export async function POST(req: Request) {
@@ -26,10 +25,7 @@ export async function POST(req: Request) {
   if (!user) return unauthorized();
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid request" }, { status: 400 });
-  const { hours, coin, clusterId, modelId, autorent } = parsed.data;
-  if (clusterId && !clusterById(clusterId)) {
-    return NextResponse.json({ error: "unknown cluster" }, { status: 400 });
-  }
+  const { hours, coin } = parsed.data;
 
   try {
     tierFor(hours); // throws on unknown tiers
@@ -37,8 +33,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "unknown block size" }, { status: 400 });
   }
 
-  const payout = payoutWalletFor(coin);
-  if (!payout) {
+  // One rail per coin: BTCPay pays XMR, CryptAPI pays everything else and
+  // needs a payout wallet from the environment.
+  const viaBtcpay = BTCPAY_COINS.includes(coin);
+  const payout = viaBtcpay ? null : payoutWalletFor(coin);
+  if (viaBtcpay ? !btcpayConfig() : !payout) {
     return NextResponse.json({ error: "coin not supported" }, { status: 400 });
   }
 
@@ -46,20 +45,7 @@ export async function POST(req: Request) {
   // purchase, store it with the order, and embed it in the callback URL — the
   // webhook handler rejects callbacks whose nonce doesn't match what we stored.
   const nonce = randomBytes(16).toString("hex");
-  let purchase;
-  try {
-    purchase = await createPurchase(user.id, hours, coin, nonce, clusterId, modelId, autorent);
-  } catch (e) {
-    // Unpriced market: createPurchase inserts nothing and charges nothing —
-    // no catalog estimate is ever charged for a per-GPU pack.
-    if (e instanceof GpuPriceUnavailableError) {
-      return NextResponse.json(
-        { error: "live GPU price is unavailable right now — try again later" },
-        { status: 503 },
-      );
-    }
-    throw e;
-  }
+  const purchase = await createPurchase(user.id, hours, coin, nonce);
 
   track("purchase.created", {
     "app.user.id": user.id,
@@ -67,8 +53,6 @@ export async function POST(req: Request) {
     "app.purchase.hours": hours,
     "app.purchase.coin": coin,
     "app.purchase.usd_cents": purchase.amount_usd_cents,
-    "app.purchase.cluster": clusterId ?? "shared",
-    "app.gpu.model": purchase.model_id ?? "cluster_default",
   });
 
   // Unique callback URL (CryptAPI treats it as the charge id) carrying our
@@ -86,7 +70,39 @@ export async function POST(req: Request) {
   if (!secret) return NextResponse.json({ error: "gateway not configured" }, { status: 500 });
   const callbackUrl = `${base}/api/webhooks/gateway/${secret}?invoice=${encodeURIComponent(purchase.id)}&nonce=${nonce}`;
 
+  if (viaBtcpay) {
+    const cfg = btcpayConfig();
+    if (!cfg) return NextResponse.json({ error: "coin not supported" }, { status: 400 });
+    try {
+      const invoice = await createInvoice(purchase.amount_usd_cents, {
+        purchaseId: purchase.id,
+        redirectUrl: `${base}/portal`,
+        cfg,
+      });
+      // BTCPay assigns the address; read it back so the panel shows one
+      // address with the exact amount, exactly like the CryptAPI path.
+      const [method] = await invoicePaymentMethods(cfg, invoice.id, coin);
+      if (!method) throw new Error(`no ${coin.toUpperCase()} payment method on the invoice`);
+      const coinAmount = amountFromSmallestUnit(method.amount, coin);
+      await attachCharge(purchase.id, method.destination, invoice.id);
+      // Monero has no address QR endpoint here; the address is the payload.
+      return NextResponse.json({
+        purchaseId: purchase.id,
+        addressIn: method.destination,
+        amountUsdCents: purchase.amount_usd_cents,
+        seconds: purchase.seconds,
+        minimumTransactionCoin: 0,
+        qrCode: null,
+        coinAmount,
+      });
+    } catch (e) {
+      logger.error("btcpay invoice failed", { error: (e as Error).message });
+      return NextResponse.json({ error: "payment gateway error — try again" }, { status: 502 });
+    }
+  }
+
   try {
+    if (!payout) return NextResponse.json({ error: "coin not supported" }, { status: 400 });
     const charge = await createCharge({ coin, payoutAddress: payout, callbackUrl });
     await attachCharge(purchase.id, charge.addressIn);
     // CryptAPI best practice (ecommerce flow): show the USD price converted to
@@ -131,5 +147,5 @@ export async function POST(req: Request) {
 export async function GET() {
   const user = await requireUser();
   if (!user) return unauthorized();
-  return NextResponse.json({ coins: acceptedCoins() });
+  return NextResponse.json({ coins: purchasableCoins() });
 }

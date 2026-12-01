@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import path from "node:path";
 import fs from "node:fs";
 
+const { authMock } = vi.hoisted(() => ({ authMock: vi.fn() }));
+vi.mock("@/auth", () => ({ auth: authMock }));
+
 const TMP = path.join(process.cwd(), "data", "test-presence.db");
 
 async function fresh() {
@@ -137,13 +140,42 @@ describe("chat-presence", () => {
   });
 });
 describe("chat-presence API route", () => {
-  it("POST handler auths, ticks presence, maps insufficient credits to 402", async () => {
-    const src = (await import("node:fs")).readFileSync(
-      "src/app/api/chat-presence/route.ts",
-      "utf8",
-    );
-    expect(src).toMatch(/export async function POST/);
-    expect(src).toMatch(/openTick\(userId, Date\.now\(\)\)/);
-    expect(src).toMatch(/status: 402/);
+  it("answers 401 for an anonymous caller", async () => {
+    await fresh();
+    authMock.mockResolvedValueOnce(null);
+    const { POST } = await import("@/app/api/chat-presence/route");
+    const res = await POST();
+    expect(res.status).toBe(401);
+  });
+
+  it("bills the elapsed window from the server clock and returns the balance", async () => {
+    const m = await fresh();
+    const uid = await m.createUser("p7@example.com", "password123");
+    await m.credit(uid, 100, "purchase:t");
+    await m.db.run("UPDATE users SET open_billed_at = ? WHERE id = ?", Date.now() - 30_000, uid);
+
+    authMock.mockResolvedValueOnce({ user: { id: uid } });
+    const { POST } = await import("@/app/api/chat-presence/route");
+    const res = await POST();
+    const body = (await res.json()) as { balanceSeconds: number };
+
+    expect(res.status).toBe(200);
+    expect(body.balanceSeconds).toBeGreaterThan(65); // ~30s billed, allow scheduling slack
+    expect(body.balanceSeconds).toBeLessThan(100);
+  });
+
+  it("answers 402 with a zero balance when the account cannot pay for the window", async () => {
+    const m = await fresh();
+    const uid = await m.createUser("p8@example.com", "password123");
+    await m.credit(uid, 5, "purchase:t");
+    await m.db.run("UPDATE users SET open_billed_at = ? WHERE id = ?", Date.now() - 30_000, uid);
+
+    authMock.mockResolvedValueOnce({ user: { id: uid } });
+    const { POST } = await import("@/app/api/chat-presence/route");
+    const res = await POST();
+    const body = (await res.json()) as { balanceSeconds: number };
+
+    expect(res.status).toBe(402);
+    expect(body.balanceSeconds).toBe(0);
   });
 });

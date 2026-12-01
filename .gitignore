@@ -10,7 +10,6 @@ data/
 *.db-shm
 next-env.d.ts
 tsconfig.tsbuildinfo
-runpod-api-inventory.md
 
 # Cloudflare/Vercel deploy state
 .vercel/
@@ -24,7 +23,16 @@ CLAUDE.md
 # Local agent state & regenerable tooling output
 .agents/
 .claude/
+.codex/
 GRAFT_BLAST.md
 .supercov/
 
 .pi/
+
+# Agent scratch: git worktrees, local MCP config, session dumps, review scratch
+.worktrees/
+.mcp.json
+codex-session-*.md
+docs/review/
+
+__pycache__/

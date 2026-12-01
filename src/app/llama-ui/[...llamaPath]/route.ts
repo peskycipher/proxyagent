@@ -1,45 +1,33 @@
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { touchModelActivity } from "@/lib/inference";
 import {
-  openAiSseDelta,
   openBilledRequest,
   persistAssistantMessage,
+  pipeOpenAiSse,
 } from "@/lib/chat/billed-stream";
 import { getDb, newId } from "@/lib/db";
 import { track } from "@/lib/telemetry";
-import { llamaBase } from "@/lib/vast";
+import { llamaAuthHeaders, llamaBase } from "@/lib/inference";
 
 /**
  * OpenAI-compatible proxy in front of llama-server for the mirrored llama.cpp
- * WebUI (public/llama-ui, an exact SvelteKit static build fetched from the
- * pod's tunnel). The WebUI resolves API endpoints RELATIVE to its page path
- * (bundle: COMPLETIONS:"./v1/chat/completions"), so every pod API call lands
- * here under /llama-ui/<path>.
+ * WebUI (public/llama-ui, an exact SvelteKit static build). The WebUI resolves
+ * API endpoints RELATIVE to its page path (bundle:
+ * COMPLETIONS:"./v1/chat/completions"), so every model API call lands here
+ * under /llama-ui/<path>.
  *
- * The pod's real API key (LLAMA_API_KEY / --api-key on llama-server) is
- * injected SERVER-SIDE: the browser never holds it, so /llama-ui can never be
- * reused as free model access — every request is gated exactly like /api/chat.
+ * The real API key (LLAMA_API_KEY / --api-key on llama-server) is injected
+ * SERVER-SIDE: the browser never holds it, so /llama-ui can never be reused as
+ * free model access — every request is gated exactly like /api/chat.
  */
-
-/** The pod's llama-server --api-key, injected server-side (never sent to browsers). */
-function upstreamKey(): string {
-  return process.env.LLAMA_API_KEY ?? "";
-}
 
 const up = async (path: string, init?: RequestInit): Promise<Response> => {
   const base = await llamaBase();
   return fetch(`${base}/${path}`, init);
 };
 
-const upstreamAuth = async (
+const upstreamAuth = (
   extra?: Record<string, string>,
-): Promise<Record<string, string>> => {
-  const key = upstreamKey();
-  return {
-    authorization: `Bearer ${key}`,
-    ...(extra ?? {}),
-  };
-};
+): Record<string, string> => ({ ...llamaAuthHeaders(), ...(extra ?? {}) });
 
 /** Authenticated 1:1 passthrough for non-billing endpoints (props, models, tokenize…). */
 async function passthrough(
@@ -47,10 +35,10 @@ async function passthrough(
   llamaPath: string,
   method: string,
 ): Promise<Response> {
-  const init: RequestInit = { method, headers: await upstreamAuth() };
+  const init: RequestInit = { method, headers: upstreamAuth() };
   if (method !== "GET" && method !== "HEAD") {
     init.body = await request.arrayBuffer();
-    init.headers = await upstreamAuth({
+    init.headers = upstreamAuth({
       "content-type": request.headers.get("content-type") ?? "application/json",
     });
   }
@@ -114,7 +102,7 @@ export async function GET(
   if (!user) return unauthorized();
   const llamaPath = (await ctx.params).llamaPath.join("/");
   // WebUI fetches props via GET. Inject auth instead of trusting the client.
-  // llama-server's built-in tools are AS ROOT on the pod — they are never
+  // llama-server's built-in tools run as root on the host — they are never
   // exposed to tenants; short-circuit the WebUI's tools fetch with an empty
   // list so its console error goes away without enabling the feature.
   if (llamaPath === "tools") {
@@ -179,12 +167,11 @@ async function proxyBillingCompletion(
     },
   });
   if (request_ instanceof Response) return request_;
-  const { gpu, chatId, stream: bs, cleanup } = request_;
+  const { chatId, stream: bs, cleanup } = request_;
 
   const startedAt = Date.now();
-  let assistantContent = "";
 
-  const finish = async () => {
+  const finish = async (assistantContent: string) => {
     await cleanup(async (billed) => {
       await persistAssistantMessage(
         db,
@@ -201,13 +188,8 @@ async function proxyBillingCompletion(
     });
   };
 
-  const base = gpu ? gpu.base : await llamaBase();
-  const headers = gpu
-    ? { "content-type": "application/json", authorization: `Bearer ${gpu.apiKey}` }
-    : await upstreamAuth({ "content-type": "application/json" });
-  if (gpu) {
-    rawBody.model = gpu.model; // must match the instance's served alias
-  }
+  const base = llamaBase();
+  const headers = upstreamAuth({ "content-type": "application/json" });
   const upstream = await fetch(`${base}/${llamaPath}`, {
     method: "POST",
     headers,
@@ -220,35 +202,25 @@ async function proxyBillingCompletion(
       "app.chat.id": chatId,
       "app.upstream_status": upstream.status,
     });
-    await finish(); // no meter yet — teardown only
+    await finish(""); // no meter yet — teardown only
     return new Response(upstream.body, {
       status: upstream.status,
       headers: passthroughHeaders(upstream),
     });
   }
 
-  // The pod lifecycle lease was registered when the request opened, so it
-  // covers the whole request here exactly as it does for /api/chat.
-
-  const decoder = new TextDecoder();
-  const passthroughStream = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      touchModelActivity();
-      bs.startMetering(); // no-op after the first chunk; freezes the page-open meter
-      // Collect assistant text for the audit row while passing bytes through.
-      const text = decoder.decode(chunk, { stream: true });
-      for (const line of text.split("\n")) {
-        const delta = openAiSseDelta(line)?.content;
-        if (delta) assistantContent += delta;
-      }
-      controller.enqueue(chunk);
-    },
-    flush() {
-      void finish();
-    },
+  // The pump owns SSE parsing and content capture; it hands back the same
+  // bytes untouched (the WebUI is a native OpenAI SSE client) and resolves
+  // the captured assistant text once the body ends or the read fails. That
+  // promise is the teardown trigger, so billing runs exactly once per stream
+  // and only after the final delta has been captured.
+  const { stream: piped, content } = pipeOpenAiSse(upstream.body, {
+    signal: bs.aborter.signal,
+    onChunk: () => bs.startMetering(), // no-op after the first chunk
   });
+  void content.then((assistantContent) => finish(assistantContent));
 
-  return new Response(upstream.body.pipeThrough(passthroughStream), {
+  return new Response(piped, {
     headers: {
       "content-type":
         upstream.headers.get("content-type") ?? "text/event-stream",

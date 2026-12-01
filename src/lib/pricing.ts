@@ -5,9 +5,9 @@
 // - `modal function info qwen38-flash-next/serve`: GPU(s) = H200 x 1, min 0 /
 //   max 1 container, scaledown window 600 s. Only one user streams at a time
 //   (the per-account chat lock), so one H200 is the whole marginal cost.
-// - Target margin: 40% on top of cost, i.e. price = cost * 1.4.
+// - Target margin: 35% on top of cost, i.e. price = cost * 1.35.
 //
-// $4.54 * 1.4 = $6.356/hour, sold at $6.36.
+// $4.54 * 1.35 = $6.129/hour, sold at $6.13.
 //
 // Modal bills GPU uptime, including the 600 s scaledown tail; the app bills
 // generation seconds. A credit hour therefore covers a GPU hour only while
@@ -19,7 +19,7 @@
 export const MODAL_GPU_COST_USD_PER_HOUR = 4.54;
 
 /** Margin on top of Modal cost, as a multiplier of 1 + margin. */
-export const GROSS_MARGIN = 0.4;
+export const GROSS_MARGIN = 0.35;
 
 /** Sold rate: Modal cost plus the margin, rounded up to whole cents. */
 export const PRICE_PER_HOUR_USD =
@@ -27,17 +27,21 @@ export const PRICE_PER_HOUR_USD =
 
 export interface Tier {
   hours: number;
-  discount: number; // fraction, 0..0.15
+  discount: number; // fraction, 0..0.30: 5 points per tier from 1h
 }
 
+/**
+ * Block sizes and their discounts. The ladder is uniform: 0% on the 1h block,
+ * then 5 percentage points more on every following block up to 30%.
+ */
 export const TIERS: readonly Tier[] = [
   { hours: 1, discount: 0 },
-  { hours: 3, discount: 0 },
-  { hours: 6, discount: 0 },
-  { hours: 12, discount: 0 },
-  { hours: 24, discount: 0.05 },
-  { hours: 72, discount: 0.1 },
-  { hours: 120, discount: 0.15 },
+  { hours: 3, discount: 0.05 },
+  { hours: 6, discount: 0.1 },
+  { hours: 12, discount: 0.15 },
+  { hours: 24, discount: 0.2 },
+  { hours: 72, discount: 0.25 },
+  { hours: 120, discount: 0.3 },
 ];
 
 function tierFor(hours: number): Tier {
@@ -65,7 +69,7 @@ export function secondsForBlock(hours: number): number {
   return hours * 3600;
 }
 
-/** The headline rate as display text, e.g. "$6.36/h". */
+/** The headline rate as display text, e.g. "$6.13/h". */
 export function pricePerHourLabel(): string {
   return `$${PRICE_PER_HOUR_USD.toFixed(2)}/h`;
 }

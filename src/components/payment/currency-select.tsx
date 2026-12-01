@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-/** Display currencies for prices (CryptAPI-supported fiat, docs/convert.md).
+/** Display currencies for prices (CryptAPI-supported fiat, docs/SOURCES.md).
  *  `flag` is the ISO 3166-1 alpha-2 country whose flag represents the currency
  *  (EUR → EU). */
 export const CURRENCIES = [

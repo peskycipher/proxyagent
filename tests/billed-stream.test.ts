@@ -79,13 +79,30 @@ function parseFrames(raw: string): SseFrame[] {
     });
 }
 
-const TMP = path.join(process.cwd(), "data", "test-billed-stream.db");
+const DB_DIR = path.join(process.cwd(), "data");
+const DB_PREFIX = "test-billed-stream-";
+let seq = 0;
+
+/**
+ * Drop this suite's database files, including the WAL sidecars. A leftover
+ * `-wal`/`-shm` beside a deleted `.db` is a different inode pair, and sqlite
+ * fails the next open with "disk I/O error".
+ */
+function cleanDbFiles(): void {
+  if (!fs.existsSync(DB_DIR)) return;
+  for (const name of fs.readdirSync(DB_DIR)) {
+    if (name.startsWith(DB_PREFIX)) fs.rmSync(path.join(DB_DIR, name), { force: true });
+  }
+}
 
 async function fresh() {
   vi.resetModules();
-  fs.mkdirSync(path.dirname(TMP), { recursive: true });
-  if (fs.existsSync(TMP)) fs.rmSync(TMP);
-  process.env.APP_DB_PATH = TMP;
+  fs.mkdirSync(DB_DIR, { recursive: true });
+  // A unique path per case: an earlier registry's connection can still hold
+  // the previous file, and reusing the name makes sqlite see a stale WAL.
+  cleanDbFiles();
+  seq += 1;
+  process.env.APP_DB_PATH = path.join(DB_DIR, `${DB_PREFIX}${seq}.db`);
   const dbMod = await import("@/lib/db");
   const usersMod = await import("@/lib/users");
   const creditsMod = await import("@/lib/credits");
@@ -109,7 +126,7 @@ async function fresh() {
 
 afterEach(() => {
   vi.useRealTimers();
-  if (fs.existsSync(TMP)) fs.rmSync(TMP);
+  cleanDbFiles();
   delete process.env.APP_DB_PATH;
   vi.resetModules();
 });

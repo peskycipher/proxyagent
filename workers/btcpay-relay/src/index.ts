@@ -23,9 +23,14 @@
  *
  * The app keeps BTCPAY_API_KEY. It is forwarded to BTCPay untouched, so this
  * Worker never holds the store key.
+ *
+ * Admission lives in `gate.ts`, which decides over (request, config) with no
+ * I/O. This module only translates that decision into a transport call or a
+ * Response.
  */
 
 import { connect } from "cloudflare:sockets";
+import { admit, type GateDecision } from "./gate.js";
 import { proxyRequest } from "./socks.js";
 
 export interface Env {
@@ -35,37 +40,35 @@ export interface Env {
   RELAY_TOKEN: string;
 }
 
-const ALLOWED_PREFIX = "/api/";
-
-function unauthorized(): Response {
-  return new Response("unauthorized\n", { status: 401 });
-}
-
 const relay = {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const token = request.headers.get("x-relay-token");
-    if (!token || token !== env.RELAY_TOKEN) return unauthorized();
-
-    const url = new URL(request.url);
-    if (url.pathname === "/healthz") {
-      return new Response("ok\n", { status: 200 });
-    }
-    if (!url.pathname.startsWith(ALLOWED_PREFIX)) {
-      return new Response("not found\n", { status: 404 });
-    }
-    if (!/^[a-z2-7]{56}\.onion$/.test(env.BTCPAY_ONION)) {
-      return new Response("relay misconfigured: BTCPAY_ONION must be a v3 onion\n", { status: 500 });
-    }
-
-    return proxyRequest({
-      request,
-      connect,
-      socksHost: env.TOR_SOCKS_HOST,
-      socksPort: Number(env.TOR_SOCKS_PORT ?? 9050),
-      targetHost: env.BTCPAY_ONION,
-      targetPort: 80,
-      path: url.pathname + url.search,
+    const decision: GateDecision = admit(request, {
+      relayToken: env.RELAY_TOKEN,
+      onion: env.BTCPAY_ONION,
     });
+
+    switch (decision.kind) {
+      case "refuse":
+        return new Response(decision.body, { status: decision.status });
+      case "health":
+        return new Response("ok\n", { status: 200 });
+      case "forward":
+        return proxyRequest({
+          request,
+          connect,
+          socksHost: env.TOR_SOCKS_HOST,
+          socksPort: Number(env.TOR_SOCKS_PORT ?? 9050),
+          targetHost: env.BTCPAY_ONION,
+          targetPort: 80,
+          path: decision.path,
+        });
+      default: {
+        // Every decision kind is translated above; a new one must be handled
+        // here before it can compile.
+        const unhandled: never = decision;
+        throw new Error(`unhandled gate decision: ${JSON.stringify(unhandled)}`);
+      }
+    }
   },
 };
 

@@ -24,7 +24,7 @@ export type StreamPhase = (typeof STREAM_PHASES)[number];
 const COPY: Record<StreamPhase, string | null> = {
   warmup:
     "the model is waking up; the first reply can take a minute — nothing is charged yet",
-  thinking: "the model is thinking — this time is billed",
+  thinking: "waiting for the first token — this time is billed",
   answering: null,
 };
 

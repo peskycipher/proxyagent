@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { signOut } from "next-auth/react";
 import PurchaseCard from "@/components/payment/purchase-card";
+import { balanceState } from "@/lib/balance-state";
 import { coinLabel, fmt, type Tier } from "@/lib/payment-display";
 
 interface PastPurchase {
@@ -36,10 +37,10 @@ export default function PortalClient({
           <div className="muted">{email}</div>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          {balance > 1 ? (
-            <a className="btn btn-chat" href="/chat">Chat</a>
-          ) : (
+          {balanceState(balance) === "spent" ? (
             <button type="button" className="btn btn-chat" disabled title="No credits — buy time below">Chat</button>
+          ) : (
+            <a className="btn btn-chat" href="/chat">Chat</a>
           )}
           <button type="button" className="btn" onClick={() => void signOut({ callbackUrl: "/" })}>Sign out</button>
         </div>
@@ -47,7 +48,7 @@ export default function PortalClient({
 
       <div className="panel" style={{ padding: 20, marginBottom: 20 }}>
         <div className="muted">Available credits</div>
-        <div style={{ fontSize: 34, fontWeight: 700, color: balance > 0 ? "var(--text)" : "var(--danger)" }}>
+        <div style={{ fontSize: 34, fontWeight: 700, color: balanceState(balance) === "spent" ? "var(--danger)" : "var(--text)" }}>
           {fmt(balance)}
         </div>
       </div>

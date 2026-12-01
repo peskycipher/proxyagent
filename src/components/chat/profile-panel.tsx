@@ -1,6 +1,6 @@
 import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
-import { LOW_BALANCE_SECONDS } from "./types";
+import { balanceTone } from "@/lib/balance-state";
 import { fmt } from "@/lib/payment-display";
 import type { RefObject } from "react";
 
@@ -39,6 +39,7 @@ export default function ProfilePanel({
   onRemoveAvatar: () => void;
 }) {
   const router = useRouter();
+  const tone = balanceTone(balance);
 
   return (
     <>
@@ -58,11 +59,7 @@ export default function ProfilePanel({
           {balance === null ? (
             <div className="countdown-time muted">balance…</div>
           ) : (
-            <div
-              className={`countdown-time${balance > 0 ? (balance < LOW_BALANCE_SECONDS ? " low" : "") : " spent"}`}
-            >
-              {fmt(balance)}
-            </div>
+            <div className={`countdown-time${tone ? ` ${tone}` : ""}`}>{fmt(balance)}</div>
           )}
         </div>
       </button>

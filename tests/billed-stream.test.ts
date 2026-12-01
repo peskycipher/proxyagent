@@ -10,6 +10,7 @@ vi.mock("@/lib/route-session", () => ({
   unauthorized: () => new Response("unauthorized", { status: 401 }),
 }));
 vi.mock("@/lib/telemetry", () => ({ track: vi.fn() }));
+import { track } from "@/lib/telemetry";
 
 // The chat route's model calls are the only thing stubbed: the credential and
 // base-URL helpers stay real, so the llama-ui route resolves its upstream the
@@ -582,10 +583,16 @@ describe("/api/chat drives the shared pump", () => {
     await reader.cancel(); // the browser goes away mid-stream
 
     // The route's cancel aborts the model request, and the same teardown runs
-    // once: the lock is free and the stream's seconds are billed.
+    // once: the lock is free, the stream's seconds are billed, and the
+    // completion is recorded even though the tab is gone.
     await settle(async () => (await m.acquireChatLock(uid)) !== null);
     expect(upstreamAborted).toBe(true);
     expect(await m.balanceSeconds(uid)).toBe(99);
+    const completed = vi
+      .mocked(track)
+      .mock.calls.filter(([event]) => event === "chat.completed");
+    expect(completed).toHaveLength(1);
+    expect(completed[0]![1]).toMatchObject({ "app.chat.billed_seconds": 1 });
   });
 });
 

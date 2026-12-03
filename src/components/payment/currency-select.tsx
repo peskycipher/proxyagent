@@ -17,11 +17,32 @@ export const CURRENCIES = [
   { code: "INR", symbol: "₹", flag: "in" },
 ] as const;
 
-/** Flag SVG for a currency (flagcdn, 40px wide — crisp at the 20px render size). */
+/**
+ * Self-hosted flag for a currency, served from /public/flags.
+ *
+ * Was https://flagcdn.com/w40/<flag>.png. That put a third-party host in the
+ * payment UI: a runtime dependency that fails if flagcdn is blocked or slow, and
+ * a request that tells an outside server which page a buyer is on. The files are
+ * the same 40px-wide PNGs, committed under public/flags.
+ *
+ * Aspect ratios differ (us 40x21, ch 40x40, jp 40x27), so the <img> must scale
+ * with object-fit rather than be squeezed into one box; see flagStyle.
+ */
 function flagSrc(code: string): string {
-  const flag = CURRENCIES.find((c) => c.code === code)?.flag ?? "xx";
-  return `https://flagcdn.com/w40/${flag}.png`;
+  const flag = CURRENCIES.find((c) => c.code === code)?.flag ?? "";
+  // No placeholder file: an unknown currency renders no image at all rather
+  // than a 404 or a broken-image icon in a money field.
+  return flag ? `/flags/${flag}.png` : "";
 }
+
+/** Uniform render size with no distortion, whatever the source aspect ratio. */
+const flagStyle: React.CSSProperties = {
+  width: 20,
+  height: 15,
+  objectFit: "cover",
+  borderRadius: 2,
+  display: "block",
+};
 
 /** The "Buy time credits" display-currency picker. A native <select> cannot
  *  render a flag inside an <option>, so this is a small listbox; same keyboard
@@ -58,8 +79,10 @@ export default function CurrencySelect({
         }}
         style={{ width: "auto", display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={flagSrc(currency)} alt="" width={20} height={15} style={{ borderRadius: 2 }} />
+        {flagSrc(currency) && (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img src={flagSrc(currency)} alt="" width={20} height={15} style={flagStyle} />
+        )}
         {currency}
       </button>
       {open && (
@@ -85,8 +108,10 @@ export default function CurrencySelect({
               className={`tier-btn${c.code === currency ? " selected" : ""}`}
               style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, border: "none", background: "transparent" }}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={flagSrc(c.code)} alt="" width={20} height={15} style={{ borderRadius: 2 }} />
+              {flagSrc(c.code) && (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img src={flagSrc(c.code)} alt="" width={20} height={15} style={flagStyle} />
+              )}
               {c.code}
             </button>
           ))}

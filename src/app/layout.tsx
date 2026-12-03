@@ -2,9 +2,50 @@ import type { Metadata, Viewport } from "next";
 import Script from "next/script";
 import "./globals.css";
 
+/**
+ * metadataBase makes relative URLs in metadata absolute, which OpenGraph and
+ * canonical links require; without it Next emits relative og:url values that
+ * crawlers ignore. BASE_URL is the deployed origin (the same variable the
+ * purchase flow already requires), so shares point at the live host.
+ */
+const siteUrl = process.env.BASE_URL || "https://proxyagent.rent";
+
+/**
+ * new URL() throws on a malformed value, and this module is imported by every
+ * render, so a bad BASE_URL would take the whole site down rather than one
+ * page. Fall back to the canonical origin when the env var is not a usable
+ * absolute URL.
+ */
+function metadataBase(): URL {
+  try {
+    return new URL(siteUrl);
+  } catch {
+    return new URL("https://proxyagent.rent");
+  }
+}
+
 export const metadata: Metadata = {
-  title: "proxy-agent",
-  description: "Uncensored AI chat, metered to the second",
+  metadataBase: metadataBase(),
+  // The product name is "Proxy Agent"; the old lowercase title showed the repo
+  // name in the tab and in every share card.
+  title: "Proxy Agent — metered AI chat credits",
+  description: "Uncensored AI chat, metered to the second, prepaid in crypto.",
+  alternates: { canonical: "/" },
+  openGraph: {
+    type: "website",
+    url: "/",
+    siteName: "Proxy Agent",
+    title: "Proxy Agent — metered AI chat credits",
+    description: "Uncensored AI chat, metered to the second, prepaid in crypto.",
+  },
+  twitter: {
+    card: "summary",
+    title: "Proxy Agent — metered AI chat credits",
+    description: "Uncensored AI chat, metered to the second, prepaid in crypto.",
+  },
+  // The public pages are deliberately not indexable (live robots.txt is
+  // Disallow: /). This only stops a share preview from being suppressed.
+  robots: { index: false, follow: false },
 };
 
 /** Mobile browsers otherwise fall back to a ~980px virtual desktop viewport. */

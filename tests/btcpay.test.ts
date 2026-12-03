@@ -4,6 +4,7 @@ import {
   BTCPAY_COINS,
   amountFromSmallestUnit,
   btcpayConfig,
+  btcpayTimeoutMs,
   createInvoice,
   isOnionUrl,
   invoicePaymentMethods,
@@ -93,6 +94,19 @@ describe("BTCPay transport", () => {
     const headers = (fetchMock.mock.calls[0]?.[1]?.headers ?? {}) as Record<string, string>;
     expect(headers["x-relay-token"]).toBe("relay-secret");
     expect(headers["Authorization"]).toBe("token key-1");
+  });
+
+  it("gives a Tor round trip more than the old 15s budget", () => {
+    // A cold circuit to the onion measured 10.6s for a bare health GET. The
+    // default must sit well above that, and an env override must win.
+    delete process.env.BTCPAY_TIMEOUT_MS;
+    expect(btcpayTimeoutMs()).toBe(60_000);
+    expect(btcpayTimeoutMs()).toBeGreaterThan(15_000);
+    process.env.BTCPAY_TIMEOUT_MS = "5000";
+    expect(btcpayTimeoutMs()).toBe(5000);
+    process.env.BTCPAY_TIMEOUT_MS = "nonsense";
+    expect(btcpayTimeoutMs()).toBe(60_000);
+    delete process.env.BTCPAY_TIMEOUT_MS;
   });
 });
 

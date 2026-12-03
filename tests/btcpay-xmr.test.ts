@@ -89,6 +89,38 @@ describe("XMR settlement through BTCPay", () => {
     expect((await POST(tampered)).status).toBe(401);
     expect(await m.credits.balanceSeconds(uid)).toBe(0);
   });
+
+  it("does not credit on InvoiceProcessing, which can regress to Invalid", async () => {
+    const m = await fresh();
+    const uid = await m.users.createUser("x4@example.com", "password123");
+    const p = await m.purchases.createPurchase(uid, 12, "xmr", "nonce-4");
+    await m.purchases.attachCharge(p.id, "4AdUndDestination", "inv-44");
+
+    const { POST } = await import("@/app/api/webhooks/btcpay/route");
+    const body = JSON.stringify({
+      type: "InvoiceProcessing",
+      invoiceId: "inv-44",
+      metadata: { orderId: p.id },
+    });
+    const res = await POST(signed(body));
+    expect(res.status).toBe(200);
+    expect(await m.credits.balanceSeconds(uid)).toBe(0);
+    expect((await m.purchases.getPurchase(p.id))?.status).toBe("pending");
+  });
+
+  it("keeps the stored invoice id in gateway_ref after crediting", async () => {
+    const m = await fresh();
+    const uid = await m.users.createUser("x5@example.com", "password123");
+    const p = await m.purchases.createPurchase(uid, 12, "xmr", "nonce-5");
+    await m.purchases.attachCharge(p.id, "4AdUndDestination", "inv-55");
+
+    const { POST } = await import("@/app/api/webhooks/btcpay/route");
+    const body = JSON.stringify({ type: "InvoiceSettled", invoiceId: "inv-55", metadata: { orderId: p.id } });
+    expect((await POST(signed(body))).status).toBe(200);
+
+    // Reconciliation polls /stores/{id}/invoices/{invoiceId} with this value.
+    expect((await m.purchases.getPurchase(p.id))?.gateway_ref).toBe("inv-55");
+  });
 });
 
 describe("purchasable coin list", () => {

@@ -36,7 +36,9 @@ export async function POST(req: Request): Promise<Response> {
     return new Response("ok", { status: 200 });
   }
 
-  if (event.type !== "InvoiceSettled" && event.type !== "InvoiceProcessing") {
+  // InvoiceProcessing fires at zero confirmations and can regress to New or
+  // Invalid, so it must not credit. Only InvoiceSettled is final.
+  if (event.type !== "InvoiceSettled") {
     return new Response("ok", { status: 200 });
   }
 
@@ -50,9 +52,12 @@ export async function POST(req: Request): Promise<Response> {
     event.amount === undefined || event.amount === null
       ? undefined
       : Math.round(Number(event.amount) * 100);
+  // attachCharge already stored the invoice id in gateway_ref. confirmPurchase
+  // writes its second argument there, so pass the stored id rather than a
+  // prefixed copy; reconciliation reads that column to poll the invoice.
   const result = await confirmPurchase(
     purchaseId,
-    `btcpay:${event.invoiceId ?? ""}`,
+    purchase.gateway_ref ?? `btcpay:${event.invoiceId ?? ""}`,
     Number.isFinite(settledUsdCents) ? settledUsdCents : undefined,
   );
   if (result?.credited) {

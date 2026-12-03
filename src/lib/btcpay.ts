@@ -84,6 +84,19 @@ export interface BtcpayInvoice {
   checkoutLink: string;
 }
 
+/**
+ * Request budget for one BTCPay call. Every call pays a Tor circuit to the
+ * onion: a cold `/api/v1/health` through the relay measured 10.6 s, and a warm
+ * invoice POST 1.5 s. The old 15 s left no room for a cold circuit, so the
+ * first purchase after an idle period could abort while BTCPay was still
+ * answering. 60 s matches the relay's own upstream timeout and keeps the
+ * error the relay's, not ours. Override with BTCPAY_TIMEOUT_MS.
+ */
+export function btcpayTimeoutMs(): number {
+  const configured = Number(process.env.BTCPAY_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : 60_000;
+}
+
 async function btcpayFetch(
   cfg: BtcpayConfig,
   path: string,
@@ -97,7 +110,7 @@ async function btcpayFetch(
       ...(init?.body ? { "content-type": "application/json" } : {}),
       ...(init?.headers ?? {}),
     },
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(btcpayTimeoutMs()),
   });
 }
 

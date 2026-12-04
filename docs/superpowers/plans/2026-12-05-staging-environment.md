@@ -1,8 +1,9 @@
 # Plan: staging environment
 
 Date: 2026-12-05
-State: implemented and deployed (S0-S4); Cloudflare Access and the CI API token are the
-remaining Phase 0 items, and both need a dashboard login
+State: implemented and deployed (S0-S4). Cloudflare Access is live on
+staging.proxyagent.rent and CI deploys on every merge. One Phase 0 item remains:
+an Access service token for the signed-in smoke checks.
 
 ## Goal
 

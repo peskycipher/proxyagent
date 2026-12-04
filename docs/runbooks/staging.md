@@ -14,13 +14,25 @@ environment that mirrors production's shape without its data or money.
 
 ## Access
 
-Cloudflare Access is the outer gate. Humans go through the `staging-team`
-policy; CI uses a service token under a **Service Auth** policy. `workers_dev`
-and `preview_urls` are off, so there is no alternate hostname around it.
+Cloudflare Access is the outer gate. `workers_dev` and `preview_urls` are off,
+so there is no alternate hostname around it.
 
-A staging request without Access credentials must answer `302` to
+| Policy | Decision | Who |
+| --- | --- | --- |
+| `staging-team` | allow | `loki@proxyagent.rent`, `peskycipher@gmail.com` (one-time PIN) |
+| `staging-ci` | non_identity | any valid service token |
+
+A staging request without credentials answers `302` to
 `cloudflareaccess.com`. If it answers `200`, the gate is missing; stop and fix
 that before putting any data in.
+
+**CI service token is not created yet.** The Cloudflare API token used by CI can
+read and write Access apps and policies, but creating a service token needs the
+`Access: Service Tokens` permission, which it lacks. Until a token exists,
+`smoke.sh` proves the gate and reports that the signed-in checks did not run;
+that is why `deploy-staging` passes with a gate-only smoke. Add the permission,
+create the token, and set `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` in
+the `staging` environment to enable the full checks.
 
 ## Seeded accounts
 

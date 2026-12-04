@@ -2,8 +2,8 @@
 
 Date: 2026-12-05
 State: implemented and deployed (S0-S4). Cloudflare Access is live on
-staging.proxyagent.rent and CI deploys on every merge. One Phase 0 item remains:
-an Access service token for the signed-in smoke checks.
+staging.proxyagent.rent, CI deploys on every merge and passes the full
+signed-in smoke through its Access service token.
 
 ## Goal
 

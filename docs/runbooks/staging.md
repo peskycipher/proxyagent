@@ -26,13 +26,16 @@ A staging request without credentials answers `302` to
 `cloudflareaccess.com`. If it answers `200`, the gate is missing; stop and fix
 that before putting any data in.
 
-**CI service token is not created yet.** The Cloudflare API token used by CI can
-read and write Access apps and policies, but creating a service token needs the
-`Access: Service Tokens` permission, which it lacks. Until a token exists,
-`smoke.sh` proves the gate and reports that the signed-in checks did not run;
-that is why `deploy-staging` passes with a gate-only smoke. Add the permission,
-create the token, and set `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` in
-the `staging` environment to enable the full checks.
+CI authenticates as the service token `staging-ci`, whose id and secret live in
+the `staging` GitHub environment as `CF_ACCESS_CLIENT_ID` and
+`CF_ACCESS_CLIENT_SECRET`. `smoke.sh` uses them to prove that a machine gets
+through the gate and that `/api/me` still refuses an unsigned app session. If
+the token is ever missing, the smoke still proves the gate and says plainly
+that the signed-in checks did not run; it does not fail a deploy over it.
+
+The token is an Access credential, not an app credential: it passes the edge
+gate and nothing more. Rotate it in Zero Trust, Access, Service Auth, then update
+both secrets.
 
 ## Seeded accounts
 

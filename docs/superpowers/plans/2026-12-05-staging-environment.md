@@ -1,7 +1,8 @@
 # Plan: staging environment
 
 Date: 2026-12-05
-State: proposed, not implemented
+State: implemented and deployed (S0-S4); Cloudflare Access and the CI API token are the
+remaining Phase 0 items, and both need a dashboard login
 
 ## Goal
 

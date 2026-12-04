@@ -1,0 +1,126 @@
+name: deploy-production
+
+# Production deploys only from a manual dispatch of a chosen commit, after that
+# commit's staging run is green. The environment has required reviewers, so the
+# dispatch alone does not deploy: a person approves it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA or branch to deploy
+        required: true
+        default: main
+      dry_run:
+        description: Build and validate without uploading
+        type: boolean
+        default: true
+      rollback_version:
+        description: Worker version id to roll back to (instead of deploying)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: inputs.rollback_version == ''
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      # A deploy from a config that does not attach the live hostname can
+      # detach it. The route lives in the Cloudflare dashboard today; this check
+      # fails closed until wrangler.jsonc declares it at the top level.
+      - name: Require the production route in the config
+        run: |
+          grep -q 'proxyagent.rent' wrangler.jsonc || {
+            echo "wrangler.jsonc does not attach proxyagent.rent; refusing to deploy" >&2
+            exit 1
+          }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Generate Next types
+        run: npx next typegen
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Tests
+        run: npm test
+
+      - name: Record the current production version
+        run: npx wrangler deployments list --name proxy-agent --json
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Build
+        run: npm run build:worker
+        env:
+          BASE_URL: ${{ vars.PROD_BASE_URL }}
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          GITHUB_CLIENT_ID: ${{ vars.GITHUB_CLIENT_ID }}
+          AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
+
+      - name: Validate
+        run: npx wrangler deploy --dry-run
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy
+        if: inputs.dry_run == false
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Production smoke
+        if: inputs.dry_run == false
+        run: bash scripts/staging/smoke.sh
+        env:
+          BASE_URL: ${{ vars.PROD_BASE_URL }}
+          EXPECT_ACCESS: "0"
+          EXPECT_HEALTH: "1"
+
+  rollback:
+    if: inputs.rollback_version != ''
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Roll back
+        run: npx wrangler rollback "$ROLLBACK_VERSION" --name proxy-agent -m "manual rollback from workflow"
+        env:
+          ROLLBACK_VERSION: ${{ inputs.rollback_version }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Read-only: no signup, no purchase, no chat. A rollback must not be
+      # verified by writing to the thing that was just rolled back.
+      - name: Production smoke
+        run: bash scripts/staging/smoke.sh
+        env:
+          BASE_URL: https://proxyagent.rent
+          EXPECT_ACCESS: "0"
+          EXPECT_HEALTH: "1"

@@ -46,11 +46,15 @@ export async function verifyTurnstileToken(
       body,
       signal: AbortSignal.timeout(10000),
     });
-    if (!res.ok) return { ok: false, reason: "invalid-token" };
+    if (!res.ok) {
+      console.error("turnstile siteverify failed", { status: res.status });
+      return { ok: false, reason: "invalid-token" };
+    }
     const data = (await res.json()) as {
       success?: boolean;
       action?: string;
       hostname?: string;
+      "error-codes"?: string[];
     };
     // Exactly one siteverify call per token (tokens are single-use) — decide
     // on success + action + hostname from that single response.
@@ -59,12 +63,22 @@ export async function verifyTurnstileToken(
       !actions.includes(data.action ?? "") ||
       !expectedHostnames.includes(data.hostname ?? "")
     ) {
+      // The codes name which of the three checks failed (bad token, wrong
+      // action, wrong hostname) without echoing the token or the secret.
+      console.error("turnstile rejected", {
+        codes: data["error-codes"] ?? [],
+        action: data.action ?? null,
+        hostname: data.hostname ?? null,
+        expected_hostnames: expectedHostnames,
+        expected_actions: actions,
+      });
       return { ok: false, reason: "invalid-token" };
     }
     return { ok: true };
-  } catch {
+  } catch (e) {
     // Network failure against siteverify: fail closed — a captcha outage must
     // not become an auth bypass.
+    console.error("turnstile siteverify threw", { error: (e as Error).message });
     return { ok: false, reason: "invalid-token" };
   }
 }

@@ -66,11 +66,16 @@ jobs:
       - name: Generate Next types
         run: npx next typegen
 
+      # The login page is prerendered, so the public OAuth client ids must be
+      # present at build time or the SSO buttons are baked out of the HTML.
+      # The client secrets are runtime Worker secrets, not build inputs.
       - name: Build staging
         run: npm run build:staging
         env:
           BASE_URL: ${{ vars.STAGING_BASE_URL }}
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          GITHUB_CLIENT_ID: ${{ vars.SSO_GITHUB_CLIENT_ID }}
           AUTH_SECRET: ${{ secrets.STAGING_AUTH_SECRET }}
 
       - name: Deploy staging

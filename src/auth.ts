@@ -1,4 +1,4 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import { cookies } from "next/headers";
 import Credentials from "next-auth/providers/credentials";
 import Google from "next-auth/providers/google";
@@ -29,7 +29,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         );
         if (!captcha.ok) {
           track("login.failed", { "app.login.reason": "captcha_failed" });
-          throw new Error(turnstileErrorMessage(captcha));
+          // A plain Error here is an *unknown* failure to Auth.js, which
+          // answers `?error=Configuration` and loses the reason. This subclass
+          // carries a code the login form can branch on, so a captcha problem
+          // stops being reported as a wrong password.
+          const denied = new CredentialsSignin(turnstileErrorMessage(captcha));
+          denied.code = captcha.reason === "missing-token" ? "captcha_missing" : "captcha_invalid";
+          throw denied;
         }
         const user = await getUserByEmail(email);
         if (!user || !verifyPassword(password, user.password_hash)) {

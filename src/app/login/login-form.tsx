@@ -20,6 +20,12 @@ const OAUTH_ERRORS: Record<string, string> = {
     "with your email and password.",
   Callback: "Sign-in failed. Try again.",
 };
+/** Codes the credentials provider can return, and what a person should read. */
+const LOGIN_ERRORS: Record<string, string> = {
+  captcha_missing: "Please complete the captcha.",
+  captcha_invalid: "Captcha verification failed — refresh and try again.",
+};
+
 
 export default function LoginForm({
   oauth,
@@ -58,7 +64,11 @@ export default function LoginForm({
       redirect: false,
     });
     if (res?.error) {
-      setError("Invalid email or password");
+      // Auth.js reports the reason in `code`; a wrong password and a captcha
+      // problem are different events and must not read the same. Anything
+      // unknown keeps the vague copy on purpose — it must not describe the
+      // deployment's internals to a visitor.
+      setError(LOGIN_ERRORS[res.code ?? ""] ?? "Invalid email or password");
       setBusy(false);
       return;
     }

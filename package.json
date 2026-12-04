@@ -12,6 +12,9 @@
     "build:worker": "opennextjs-cloudflare build",
     "preview": "NODE_OPTIONS=--disable-warning=DEP0190 opennextjs-cloudflare build && NODE_OPTIONS=--disable-warning=DEP0190 opennextjs-cloudflare preview --config wrangler.preview.jsonc",
     "deploy": "NODE_OPTIONS=--disable-warning=DEP0190 opennextjs-cloudflare build && NODE_OPTIONS=--disable-warning=DEP0190 opennextjs-cloudflare deploy",
+    "deploy:staging": "NODE_OPTIONS=--disable-warning=DEP0190 opennextjs-cloudflare deploy -e staging",
+    "build:staging": "node scripts/staging/assert-clean-build-env.mjs && NODE_OPTIONS=--disable-warning=DEP0190 opennextjs-cloudflare build -e staging && node scripts/staging/assert-clean-build-env.mjs --post",
+    "release:staging": "npm run build:staging && npm run deploy:staging",
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
@@ -21,6 +24,9 @@
     "next-auth": "^5.0.0-beta.32",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {

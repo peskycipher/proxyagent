@@ -18,6 +18,7 @@ describe("coin id -> CryptAPI ticker mapping", () => {
 
   afterEach(() => {
     for (const k of [...WALLETS, ...ENV_WALLET_KEYS]) delete process.env[k];
+    delete process.env.OFFERED_COINS;
   });
 
   it("maps network-qualified coin ids to CryptAPI ticker paths", () => {
@@ -35,6 +36,30 @@ describe("coin id -> CryptAPI ticker mapping", () => {
     expect(gateway.payoutWalletFor("trc20_usdt")).toBe("TXtest");
     expect(gateway.payoutWalletFor("btc")).toBe("bc1qxtest");
     expect(gateway.payoutWalletFor("sol")).toBeUndefined();
+  });
+
+  it("narrows the picker to OFFERED_COINS without hiding configured wallets", () => {
+    // Two decisions: a coin has a wallet (purchasable at all) versus whether the
+    // shop offers it. Hiding a coin must not require deleting a secret.
+    delete process.env.OFFERED_COINS;
+    expect(gateway.purchasableCoins().sort()).toEqual(["btc", "trc20_usdt"]);
+
+    process.env.OFFERED_COINS = "btc";
+    expect(gateway.purchasableCoins()).toEqual(["btc"]);
+    // The narrowed-out coin keeps its wallet: the config is unchanged.
+    expect(gateway.payoutWalletFor("trc20_usdt")).toBe("TXtest");
+
+    process.env.OFFERED_COINS = "btc, trc20_usdt";
+    expect(gateway.purchasableCoins().sort()).toEqual(["btc", "trc20_usdt"]);
+    delete process.env.OFFERED_COINS;
+  });
+
+  it("does not let OFFERED_COINS offer a coin that has no wallet", () => {
+    // Naming a coin is not configuring it: an unconfigured coin stays absent,
+    // so a typo in the list cannot advertise a rail that cannot take payment.
+    process.env.OFFERED_COINS = "btc,doge";
+    expect(gateway.purchasableCoins()).toEqual(["btc"]);
+    delete process.env.OFFERED_COINS;
   });
 
   it("convertUsdToCoin parses string value_coin and returns null on failure", async () => {

@@ -1,22 +1,18 @@
 import { NextResponse } from "next/server";
 import { requireUser, unauthorized } from "@/lib/route-session";
-import { openTick } from "@/lib/chat/chat-presence";
+import { balanceSeconds } from "@/lib/credits";
 
 /**
- * Chat page presence heartbeat. The client POSTs every ~10s while /chat is
- * open; each call bills elapsed wall-clock seconds from users.open_billed_at
- * (server clock) and returns the live balance. A spent balance answers 402,
- * which the client treats as "redirect to /portal and stop heartbeating".
+ * Chat page presence: an authenticated balance read that also refreshes the
+ * sliding session while /chat is open.
+ *
+ * It bills nothing. Billing is model time only (ADR-0001), so an open page
+ * costs the user nothing, there is no clock to advance, and no window can be
+ * billed twice. A spent balance still answers 200 with balanceSeconds 0; the
+ * client decides where to send the user.
  */
 export async function POST() {
   const user = await requireUser();
   if (!user) return unauthorized();
-  try {
-    return NextResponse.json({ balanceSeconds: await openTick(user.id, Date.now()) });
-  } catch (err) {
-    if (err instanceof Error && /insufficient/i.test(err.message)) {
-      return NextResponse.json({ balanceSeconds: 0 }, { status: 402 });
-    }
-    throw err;
-  }
+  return NextResponse.json({ balanceSeconds: await balanceSeconds(user.id) });
 }

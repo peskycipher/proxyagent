@@ -1,4 +1,38 @@
-# Modal backends
+# Modal apps
+
+## `btcpay_tor_relay.py` — the Tor hop for the payment rail
+
+The Cloudflare Worker cannot speak Tor (no SOCKS client, no `.onion`
+resolution), so XMR purchases route through this app:
+
+```
+Worker --https--> btcpay-tor-relay --socks5h--> tor --> <onion>.onion
+```
+
+It is CPU-only and separate from the GPU app on purpose: a payment hop must not
+compete with inference for capacity, and its egress address belongs to neither
+the BTCPay host nor Cloudflare.
+
+`modal deploy scripts/modal/btcpay_tor_relay.py`, with the Modal secret
+`btcpay-tor-relay` holding `ONION_URL` and `RELAY_TOKEN`.
+
+Three things this app gets right that are easy to get wrong:
+
+- **`asgi_app`, not `web_server`.** A `web_server` fronting a node child process
+  answered Modal's own retry redirect instead of the relay; requests never
+  reached it. `asgi_app` puts the relay in the request path.
+- **Blocking I/O runs in a thread pool.** Doing SOCKS on the event loop starves
+  Modal's health checks and the container is killed mid-request.
+- **The relay owns `Authorization`.** Modal's gateway wants
+  `Authorization: Bearer <proxy token>`; BTCPay wants
+  `Authorization: token <api key>` on the same request. The app sends the
+  gateway bearer there and BTCPay's key in `x-btcpay-token`; this hop turns that
+  into BTCPay's header. The app sets `BTCPAY_RELAY_AUTH` for the gateway.
+
+The onion is a Modal secret. No log line names it, and `Onion-Location` (which
+BTCPay sets on proxied responses) is stripped before the response leaves.
+
+# Model backends
 
 Two apps serve the same GGUF volume (`qwen38-gguf`), because the engine decides
 whether this model is usable.

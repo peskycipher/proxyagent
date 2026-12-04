@@ -1,14 +1,13 @@
 import { logger } from "@/lib/logger";
-import { confirmPurchase, getPurchase } from "@/lib/purchases";
 import { verifyBtcpaySignature } from "@/lib/btcpay";
-import { track } from "@/lib/telemetry";
+import { settle } from "@/lib/settlement";
 
 /**
  * BTCPay Server webhook receiver (Monero invoices).
  *
  * Contract: BTCPay POSTs an event body with `BTCPay-Sig: sha256=<hex>`, the
  * HMAC-SHA256 of the raw body keyed by the store's webhook secret. Events are
- * at-least-once, so crediting goes through the idempotent confirmPurchase.
+ * at-least-once, so crediting goes through the idempotent settlement module.
  *
  * Only InvoiceSettled credits. InvoicePaymentSettled fires per payment method
  * and InvoiceExpired closes an unpaid invoice; both leave the status untouched.
@@ -23,7 +22,7 @@ export async function POST(req: Request): Promise<Response> {
     return new Response("unauthorized", { status: 401 });
   }
 
-  let event: { type?: string; invoiceId?: string; metadata?: { orderId?: string }; amount?: string | number };
+  let event: { type?: string; invoiceId?: string; metadata?: { orderId?: string } };
   try {
     event = JSON.parse(raw) as typeof event;
   } catch {
@@ -42,32 +41,18 @@ export async function POST(req: Request): Promise<Response> {
     return new Response("ok", { status: 200 });
   }
 
-  const purchase = await getPurchase(purchaseId);
-  if (!purchase) return new Response("unknown invoice", { status: 400 });
-
-  // The invoice was created for the purchase price; credit only when the
-  // settled amount covers it. BTCPay reports the invoice amount in the store
-  // currency (USD), matching amount_usd_cents.
-  const settledUsdCents =
-    event.amount === undefined || event.amount === null
-      ? undefined
-      : Math.round(Number(event.amount) * 100);
-  // attachCharge already stored the invoice id in gateway_ref. confirmPurchase
-  // writes its second argument there, so pass the stored id rather than a
-  // prefixed copy; reconciliation reads that column to poll the invoice.
-  const result = await confirmPurchase(
+  // The webhook payload carries no amount: WebhookInvoiceEvent is
+  // { storeId, invoiceId, metadata } plus the settled extras `manuallyMarked`
+  // and `overPaid`. An earlier version read `event.amount`, which never
+  // exists, so the underpayment guard was dead code. BTCPay reaches
+  // InvoiceSettled only after its own minimum-net-due check (tolerance from
+  // the store), so trust the gate and record the invoice id as the reference.
+  const outcome = await settle({
     purchaseId,
-    purchase.gateway_ref ?? `btcpay:${event.invoiceId ?? ""}`,
-    Number.isFinite(settledUsdCents) ? settledUsdCents : undefined,
-  );
-  if (result?.credited) {
-    track("purchase.credited", {
-      "app.user.id": result.userId,
-      "app.purchase.id": purchaseId,
-      "app.purchase.coin": purchase.coin,
-      "app.purchase.rail": "btcpay",
-      "app.purchase.secs": result.seconds,
-    });
+    reference: event.invoiceId ?? purchaseId,
+  });
+  if (outcome.status === "not-found") {
+    return new Response("unknown invoice", { status: 400 });
   }
   return new Response("ok", { status: 200 });
 }

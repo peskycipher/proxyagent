@@ -16,7 +16,7 @@ const TMP = path.join(process.cwd(), "data", "test-db-schema.db");
 const QUERIED_COLUMNS: Record<string, readonly string[]> = {
   users: ["id", "email", "password_hash", "balance_seconds", "open_billed_at", "avatar", "username", "created_at"],
   purchases: [
-    "id", "user_id", "gateway_ref", "coin", "address_in", "seconds",
+    "id", "user_id", "gateway_ref", "settlement_ref", "coin", "address_in", "seconds",
     "amount_usd_cents", "status", "created_at", "confirmed_at", "nonce",
   ],
   credit_txns: ["id", "user_id", "delta_seconds", "reason", "ref", "created_at"],

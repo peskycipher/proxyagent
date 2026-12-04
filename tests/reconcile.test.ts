@@ -86,11 +86,12 @@ describe("webhook-loss reconciliation via CryptAPI logs", () => {
     // fetched the logs endpoint with the reconstructed callback URL
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toContain(`/btc/logs/?callback=${loggedCallbackUrl}`);
-    // credited exactly once with the stored uuid as gateway_ref
+    // credited exactly once; the uuid is the settlement reference, while the
+    // rail's charge id is untouched.
     expect(await m.credits.balanceSeconds(uid)).toBe(43200);
     const stored = await m.purchases.getPurchase(p.id);
     expect(stored!.status).toBe("confirmed");
-    expect(stored!.gateway_ref).toBe("uuid-logs");
+    expect(stored!.settlement_ref).toBe("uuid-logs");
     // idempotent: a second pass does nothing
     expect(await m.reconcile.reconcilePurchase(p.id)).toBe("skipped");
   });
@@ -173,5 +174,91 @@ describe("webhook-loss reconciliation via CryptAPI logs", () => {
     expect(await m.reconcile.reconcilePurchase(p.id)).toBe("pending"); // attempted
     expect(await m.reconcile.reconcilePurchase(p.id)).toBe("skipped"); // throttled
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("BTCPay invoice reconciliation", () => {
+  /** A pending XMR purchase whose invoice id is stored, aged past the throttle. */
+  async function seedXmr(email = "x@example.com") {
+    const m = await fresh();
+    process.env.BTCPAY_URL = "https://pay.example.test";
+    process.env.BTCPAY_STORE_ID = "store-1";
+  process.env.BTCPAY_RELAY_TOKEN = "relay-secret";
+    process.env.BTCPAY_API_KEY = "key-1"; // gitleaks:allow
+    const uid = await m.users.createUser(email, "password123");
+    const p = await m.purchases.createPurchase(uid, 12, "xmr", "nonce-x");
+    await m.purchases.attachCharge(p.id, "4AdUndDestination", "inv-42");
+    await (await m.db.getDb()).run("UPDATE purchases SET created_at = ? WHERE id = ?", Date.now() - 120000, p.id);
+    return { m, uid, p };
+  }
+
+  afterEach(() => {
+    for (const k of ["BTCPAY_URL", "BTCPAY_STORE_ID", "BTCPAY_API_KEY", "BTCPAY_RELAY_TOKEN"]) delete process.env[k];
+  });
+
+  it("reads the documented invoice path and credits on Settled", async () => {
+    const { m, uid, p } = await seedXmr("x1@example.com");
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe("https://pay.example.test/api/v1/invoices/inv-42");
+      return new Response(
+        JSON.stringify({ status: "Settled", amount: "73.56", paidAmount: "73.56", currency: "USD" }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await m.reconcile.reconcilePurchase(p.id)).toBe("confirmed");
+    expect(String(fetchMock.mock.calls[0][0])).toBe("https://pay.example.test/api/v1/invoices/inv-42");
+    expect(await m.credits.balanceSeconds(uid)).toBe(43200);
+  });
+
+  it("compares paidAmount, not the invoice price, so a short payment is underpaid", async () => {
+    const { m, uid, p } = await seedXmr("x2@example.com");
+    // BTCPay can reach Settled while the *recorded* paid amount is short (a
+    // manual mark, or tolerance). The invoice price always matches our charge,
+    // so reading `amount` here would credit regardless.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ status: "Settled", amount: "73.56", paidAmount: "10.00", currency: "USD" }), {
+          status: 200,
+        }),
+      ),
+    );
+
+    expect(await m.reconcile.reconcilePurchase(p.id)).toBe("underpaid");
+    expect(await m.credits.balanceSeconds(uid)).toBe(0);
+    expect((await m.purchases.getPurchase(p.id))!.status).toBe("underpaid");
+  });
+
+  it("trusts the Settled gate when paidAmount is absent", async () => {
+    const { m, uid, p } = await seedXmr("x3@example.com");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ status: "Settled", amount: "73.56" }), { status: 200 })),
+    );
+    expect(await m.reconcile.reconcilePurchase(p.id)).toBe("confirmed");
+    expect(await m.credits.balanceSeconds(uid)).toBe(43200);
+  });
+
+  it("leaves Processing pending", async () => {
+    const { m, uid, p } = await seedXmr("x4@example.com");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ status: "Processing", amount: "73.56", paidAmount: "0" }), { status: 200 })),
+    );
+    expect(await m.reconcile.reconcilePurchase(p.id)).toBe("pending");
+    expect((await m.purchases.getPurchase(p.id))!.status).toBe("pending");
+    expect(await m.credits.balanceSeconds(uid)).toBe(0);
+  });
+
+  it("expires on Invalid", async () => {
+    const { m, p } = await seedXmr("x5@example.com");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ status: "Invalid", amount: "73.56" }), { status: 200 })),
+    );
+    expect(await m.reconcile.reconcilePurchase(p.id)).toBe("expired");
+    expect((await m.purchases.getPurchase(p.id))!.status).toBe("expired");
   });
 });

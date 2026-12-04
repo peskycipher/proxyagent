@@ -213,6 +213,20 @@ const HOP_BY_HOP = new Set([
   "upgrade",
 ]);
 
+/** A v3 onion name embedded in any header value. */
+const ONION_IN_VALUE = /[a-z2-7]{56}\.onion/i;
+
+/**
+ * True when a response header would name the hidden service. BTCPay sets
+ * `Onion-Location` (its own onion) on proxied responses, and a redirect's
+ * `Location` can carry the same name; either would hand the server's identity
+ * to the caller. The Node edition exports the same predicate, and
+ * tests/relay-conformance.test.ts runs one table against both.
+ */
+export function leaksOnion(name: string, value: string): boolean {
+  return name.toLowerCase() === "onion-location" || ONION_IN_VALUE.test(value);
+}
+
 /** Serialise a fetch Request as an HTTP/1.1 message for the tunnel. */
 async function writeRequest(
   args: ProxyArgs,
@@ -411,6 +425,8 @@ export async function proxyRequest(args: ProxyArgs): Promise<Response> {
     headers.forEach((value, key) => {
       const k = key.toLowerCase();
       if (k === "connection" || k === "transfer-encoding" || k === "keep-alive") return;
+      // Never hand the hidden service's identity to the caller (see leaksOnion).
+      if (leaksOnion(key, value)) return;
       responseHeaders.set(key, value);
     });
     return new Response(stream, { status, headers: responseHeaders });

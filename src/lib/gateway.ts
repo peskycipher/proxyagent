@@ -176,10 +176,28 @@ export function acceptedCoins(): string[] {
  * Every coin the UI may offer: the CryptAPI wallets plus the coins paid
  * through a configured BTCPay store. Kept here so the portal, the chat card,
  * and /api/purchases cannot disagree about what is purchasable.
+ *
+ * The result is then narrowed to `OFFERED_COINS` when that list is set. Two
+ * separate decisions live here, and conflating them was a real hazard: a coin's
+ * *wallet* (can this rail take payment for it at all) is not the same as
+ * whether the shop *offers* it. Deleting a wallet secret to hide a coin also
+ * breaks any existing flow that still names it, and it is a deploy-time change
+ * rather than a one-line edit.
+ *
+ *   OFFERED_COINS=xmr   offer only XMR, keep the other wallets configured
+ *   OFFERED_COINS unset  offer whatever is configured (the previous behaviour)
  */
 export function purchasableCoins(): string[] {
   const btcpay = btcpayConfig() ? BTCPAY_COINS : [];
-  return [...new Set([...acceptedCoins(), ...btcpay])];
+  const available = [...new Set([...acceptedCoins(), ...btcpay])];
+  const offered = (process.env.OFFERED_COINS || "")
+    .split(",")
+    .map((coin) => coin.trim().toLowerCase())
+    .filter(Boolean);
+  if (offered.length === 0) return available;
+  // Intersect: naming a coin in OFFERED_COINS does not make it purchasable; a
+  // missing wallet or an unconfigured BTCPay still hides it.
+  return available.filter((coin) => offered.includes(coin));
 }
 
 export function payoutWalletFor(coin: string): string | undefined {

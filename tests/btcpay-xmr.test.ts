@@ -11,6 +11,7 @@ async function fresh() {
   process.env.APP_DB_PATH = TMP;
   process.env.BTCPAY_URL = "https://pay.example.test";
   process.env.BTCPAY_STORE_ID = "store-1";
+  process.env.BTCPAY_RELAY_TOKEN = "relay-secret";
   process.env.BTCPAY_API_KEY = "key-1"; // gitleaks:allow
   process.env.BTCPAY_WEBHOOK_SECRET = "whsec"; // gitleaks:allow
   const db = await import("@/lib/db");
@@ -22,7 +23,7 @@ async function fresh() {
 
 afterEach(() => {
   if (fs.existsSync(TMP)) fs.rmSync(TMP);
-  for (const k of ["APP_DB_PATH", "BTCPAY_URL", "BTCPAY_STORE_ID", "BTCPAY_API_KEY", "BTCPAY_WEBHOOK_SECRET"]) {
+  for (const k of ["APP_DB_PATH", "BTCPAY_URL", "BTCPAY_STORE_ID", "BTCPAY_API_KEY", "BTCPAY_RELAY_TOKEN", "BTCPAY_WEBHOOK_SECRET"]) {
     delete process.env[k];
   }
   vi.unstubAllGlobals();

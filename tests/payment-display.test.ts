@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { coinLabel, fmt } from "@/lib/payment-display";
+import { coinLabel, fmt, purchaseDate } from "@/lib/payment-display";
 
 describe("fmt duration boundaries", () => {
   it("formats seconds-only values", () => {
@@ -44,5 +44,24 @@ describe("coinLabel", () => {
   it("already-uppercase ids pass through", () => {
     expect(coinLabel("btc")).toBe("BTC");
     expect(coinLabel("eth")).toBe("ETH");
+  });
+});
+describe("purchaseDate", () => {
+  it("renders one fixed text whatever the host locale or time zone", () => {
+    // The server and the browser must produce identical characters or React
+    // refuses to hydrate (#418). A bare toLocaleDateString() depends on both.
+    const ms = Date.UTC(2026, 11, 4, 23, 30); // late in the UTC day on purpose
+    const original = process.env.TZ;
+    try {
+      process.env.TZ = "Pacific/Kiritimati"; // UTC+14
+      const east = purchaseDate(ms);
+      process.env.TZ = "Pacific/Midway"; // UTC-11
+      const west = purchaseDate(ms);
+      expect(east).toBe(west);
+      expect(east).toBe("Dec 4, 2026");
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
   });
 });

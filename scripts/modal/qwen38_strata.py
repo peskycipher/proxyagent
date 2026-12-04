@@ -32,6 +32,10 @@ Constraints, all found by testing:
   * DRAFTING=off skips the optional MTP draft layer.
 
   modal deploy scripts/modal/qwen38_strata.py
+
+Staging mounts the same volume read-only from the production environment:
+
+  QWEN38_VOLUME_ENV=main modal deploy scripts/modal/qwen38_strata.py --env staging
 """
 
 import os
@@ -57,7 +61,16 @@ STRATA_IMAGE = "ghcr.io/niko1221/strata:0.2.23-cuda13"
 
 image = modal.Image.from_registry(STRATA_IMAGE, add_python="3.12").entrypoint([])
 
-VOLUME_RO = modal.Volume.from_name(VOLUME_NAME).with_mount_options(read_only=True)
+# The weights are one read-only artifact, not application state. A staging app
+# in its own Modal environment mounts the production volume by naming that
+# environment here; without this, a staging app looks for `qwen38-gguf` in
+# `staging` and fails at container start. Unset keeps production exactly as it
+# was (the app's own environment).
+VOLUME_ENV = os.environ.get("QWEN38_VOLUME_ENV") or None
+VOLUME_RO = modal.Volume.from_name(
+    VOLUME_NAME,
+    environment_name=VOLUME_ENV,
+).with_mount_options(read_only=True)
 
 app = modal.App("qwen38-flash-next-strata")
 

@@ -13,16 +13,18 @@ export function presenceRedirect(
   // Sliding session expired (15 min of inactivity): back to login.
   if (status === 401) return "/login";
   // A spent account has nothing left to bill: buy time before chatting again.
-  if (status === 402 || balanceState(balanceSeconds) === "spent") return "/portal";
+  // The heartbeat itself never bills, so the balance in the body is the only
+  // signal; no status code is spent-specific any more.
+  if (balanceState(balanceSeconds) === "spent") return "/portal";
   return null;
 }
 
 /**
- * Page-open metering: beats /api/chat-presence on mount and every 10s; the
- * server bills elapsed wall-clock seconds from its own DB clock. A beat that
- * ends the session (see `presenceRedirect`) stops the heartbeat and sends the
- * user to login or the portal to buy time. A pagehide beacon covers closing
- * the tab between beats.
+ * Open-page heartbeat: beats /api/chat-presence on mount and every 10s to
+ * refresh the sliding session and read the server balance. It bills nothing —
+ * billing is model time only (ADR-0001) — so an idle open tab is free. A beat
+ * that ends the session or reads a spent balance stops the heartbeat and
+ * sends the user to login or the portal.
  */
 export function usePresence({ onBalance }: { onBalance: (seconds: number | null) => void }) {
   const router = useRouter();
@@ -31,7 +33,9 @@ export function usePresence({ onBalance }: { onBalance: (seconds: number | null)
     let stopped = false;
     const tick = async () => {
       if (stopped) return; // session ended: the interval is torn down on unmount
-      if (document.visibilityState === "hidden") return; // catch-up cap covers it
+      // A tab the user has left must not keep the sliding session alive; the
+      // heartbeat resumes when it is visible again.
+      if (document.visibilityState === "hidden") return;
       try {
         const res = await fetch("/api/chat-presence", { method: "POST" });
         const body = await jsonSafe<{ balanceSeconds?: number }>(res);
@@ -46,16 +50,11 @@ export function usePresence({ onBalance }: { onBalance: (seconds: number | null)
         // transient network failure — the next tick retries
       }
     };
-    void tick(); // immediate: seeds the server clock and leaves spent accounts
+    void tick(); // immediate: leaves spent accounts and refreshes the balance
     const timer = setInterval(() => void tick(), 10_000);
-    const onUnload = () => {
-      if (!stopped) navigator.sendBeacon?.("/api/chat-presence");
-    };
-    window.addEventListener("pagehide", onUnload);
     return () => {
       stopped = true;
       clearInterval(timer);
-      window.removeEventListener("pagehide", onUnload);
     };
   }, [router, onBalance]);
 }

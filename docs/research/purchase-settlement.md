@@ -1,5 +1,10 @@
 # Purchase settlement: when each rail's money is final
 
+> **Note (2026-12-03):** the settlement mechanism described here was
+> consolidated into [`src/lib/settlement.ts`](../adr/0002-settlement-is-one-module.md).
+> `confirmPurchase` no longer exists; the vendor facts and rail-finality
+> reasoning below remain the reference for what each rail means by "settled".
+
 Scope: the two crypto payment rails behind `POST /api/purchases`. BTCPay carries XMR; CryptAPI carries every other coin. Claims are primary-sourced from vendor documentation and vendor source at the commits below, or measured in this repo on 2026-12-01.
 
 Sources pinned for this note:

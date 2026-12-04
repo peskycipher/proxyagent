@@ -1,8 +1,7 @@
 import { getGatewayPubKey, senderIpAllowed, usdCentsFromConvertJson, verifyWebhookSignature } from "@/lib/gateway";
-import { confirmPurchase, getPurchase } from "@/lib/purchases";
-import { sendPaymentEmail } from "@/lib/mailer";
+import { getPurchase } from "@/lib/purchases";
+import { settle } from "@/lib/settlement";
 import { logger } from "@/lib/logger";
-import { track } from "@/lib/telemetry";
 
 /**
  * CryptAPI callback endpoint. Secret path segment (GATEWAY_WEBHOOK_SECRET)
@@ -90,8 +89,8 @@ async function handle(req: Request, { params }: { params: Promise<{ secret: stri
 
   if (pending === "0") {
     if (!uuid) {
-      // gateway_ref doubles as the webhook idempotency key — a confirmed
-      // webhook without a uuid cannot be processed safely.
+      // The uuid is the webhook's idempotency key and the ledger reference —
+      // a confirmed webhook without one cannot be processed safely.
       return new Response("missing uuid", { status: 400 });
     }
     // Confirmed webhook. USD received guards against underpayment: prefer the
@@ -102,25 +101,9 @@ async function handle(req: Request, { params }: { params: Promise<{ secret: stri
       usdCentsFromConvertJson(fields.get("value_coin_convert")) ??
       usdCentsFromConvertJson(fields.get("value_forwarded_coin_convert")) ??
       undefined;
-    const result = await confirmPurchase(invoiceId, uuid, receivedUsdCents);
-    if (result?.credited) {
-      const purchase = await getPurchase(invoiceId);
-      if (purchase) {
-        track("purchase.credited", {
-          "app.user.id": purchase.user_id,
-          "app.purchase.id": purchase.id,
-          "app.purchase.coin": purchase.coin,
-          "app.purchase.seconds": purchase.seconds,
-          "app.purchase.usd_cents": purchase.amount_usd_cents,
-        });
-        await sendPaymentEmail({
-          purchaseId: purchase.id,
-          coin: purchase.coin,
-          seconds: purchase.seconds,
-          amountUsdCents: purchase.amount_usd_cents,
-        });
-      }
-    }
+    // Settlement owns the status flip, the credit, the receipt email, and the
+    // telemetry event. The route only authenticates and parses the callback.
+    await settle({ purchaseId: invoiceId, reference: uuid, receivedUsdCents });
   }
   // pending=1 callbacks only acknowledge detection; no crediting.
 

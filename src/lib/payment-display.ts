@@ -28,3 +28,21 @@ export function fmt(seconds: number): string {
 export function coinLabel(coin: string): string {
   return coin.replace(/_/g, " ").toUpperCase();
 }
+/**
+ * A calendar date for a fixed locale, so the server and the browser render the
+ * same characters.
+ *
+ * `toLocaleDateString()` with no argument uses the host's locale and time zone:
+ * the Worker renders "12/4/2026" and a browser in another locale renders
+ * "04/12/2026", which React reports as a hydration mismatch (error #418) and
+ * refuses to patch. The value is only ever shown to the account that owns the
+ * purchase, so one fixed presentation is right; it is not a user setting.
+ */
+export function purchaseDate(ms: number): string {
+  return new Date(ms).toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}

@@ -209,6 +209,12 @@ async function proxyBillingCompletion(
     });
   }
 
+  // Billing starts at the accepted response, before the first delta — the
+  // same point /api/chat uses. Starting on the first chunk would make the
+  // WebUI a marginally cheaper path and disagrees with the thinking phase
+  // being billed.
+  bs.startMetering();
+
   // The pump owns SSE parsing and content capture; it hands back the same
   // bytes untouched (the WebUI is a native OpenAI SSE client) and resolves
   // the captured assistant text once the body ends or the read fails. That
@@ -216,7 +222,6 @@ async function proxyBillingCompletion(
   // and only after the final delta has been captured.
   const { stream: piped, content } = pipeOpenAiSse(upstream.body, {
     signal: bs.aborter.signal,
-    onChunk: () => bs.startMetering(), // no-op after the first chunk
   });
   void content.then((assistantContent) => finish(assistantContent));
 

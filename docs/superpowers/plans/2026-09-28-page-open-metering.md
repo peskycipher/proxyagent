@@ -1,5 +1,9 @@
 # Plan: Page-open chat metering
 
+> **Superseded 2026-12-03 by [ADR-0001](../adr/0001-billing-basis-model-time.md).**
+> Billing is model time only. The parking meter is removed; the heartbeat
+> survives as a non-billing session/balance beat. Kept for its reasoning.
+
 Date: 2026-09-28
 State: proposed — not yet implemented
 

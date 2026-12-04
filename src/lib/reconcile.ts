@@ -1,6 +1,7 @@
 import { coinToUsd, getGatewayLogs, usdCentsFromConvertJson } from "@/lib/gateway";
 import { BTCPAY_COINS, btcpayConfig, invoiceStatus } from "@/lib/btcpay";
-import { confirmPurchase, expirePurchase, getPurchase } from "@/lib/purchases";
+import { expirePurchase, getPurchase } from "@/lib/purchases";
+import { settle } from "@/lib/settlement";
 
 /**
  * Webhook-loss reconciliation (CryptAPI docs recommend the logs endpoint as a
@@ -53,10 +54,22 @@ export async function reconcilePurchase(purchaseId: string): Promise<ReconcileRe
     const inv = await invoiceStatus(cfg, purchase.gateway_ref);
     if (!inv) return "pending";
     if (inv.status === "Settled") {
-      const settled = Math.round(Number(inv.amount) * 100);
-      await confirmPurchase(purchaseId, `btcpay:${purchase.gateway_ref}`,
-        Number.isFinite(settled) ? settled : undefined);
-      return (await getPurchase(purchaseId))?.status === "underpaid" ? "underpaid" : "confirmed";
+      // `paidAmount` is what the customer actually paid; `amount` is the
+      // invoice price, which always equals what we charged and would make the
+      // underpayment guard a tautology. BTCPay only reaches Settled once its
+      // own minimum due is covered, so a missing/unparseable paidAmount is
+      // trusted rather than treated as underpayment.
+      const paid = Number(inv.paidAmount);
+      const settled =
+        inv.currency.toUpperCase() === "USD" && Number.isFinite(paid) && paid > 0
+          ? Math.round(paid * 100)
+          : undefined;
+      const outcome = await settle({
+        purchaseId,
+        reference: purchase.gateway_ref,
+        receivedUsdCents: settled,
+      });
+      return outcome.status === "underpaid" ? "underpaid" : "confirmed";
     }
     if (inv.status === "Expired" || inv.status === "Invalid") {
       await expirePurchase(purchaseId);
@@ -107,11 +120,12 @@ export async function reconcilePurchase(purchaseId: string): Promise<ReconcileRe
       const usd = await coinToUsd(purchase.coin, latest.valueCoin);
       if (usd !== null) receivedUsdCents = Math.round(usd * 100);
     }
-    await confirmPurchase(purchase.id, uuid ?? `reconcile:${latest.txidIn}`, receivedUsdCents);
-    const settled = await getPurchase(purchaseId);
-    return receivedUsdCents !== undefined && settled?.status === "underpaid"
-      ? "underpaid"
-      : "confirmed";
+    const outcome = await settle({
+      purchaseId: purchase.id,
+      reference: uuid ?? `reconcile:${latest.txidIn}`,
+      receivedUsdCents,
+    });
+    return outcome.status === "underpaid" ? "underpaid" : "confirmed";
   }
 
   // No deposit seen at all: give the customer a generous window, then expire.

@@ -56,6 +56,39 @@
       "persist": false
     }
   },
+  "env": {
+    "staging": {
+      // Separate Worker, database, and domain. Payment rails are deliberately
+      // absent: with no wallets and no BTCPay the coin list is empty and a
+      // staging purchase cannot move real funds.
+      "vars": {
+        "TURNSTILE_HOSTNAMES": "staging.proxyagent.rent",
+        "BASE_URL": "https://staging.proxyagent.rent",
+        "LLAMA_MODEL_ID": "qwen38",
+        "POD_WARMUP_TIMEOUT_SECONDS": "300"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "proxy-agent-db-staging",
+          "database_id": "5911a006-6689-4755-897b-fd10a5255caf"
+        }
+      ],
+      "routes": [
+        {
+          "pattern": "staging.proxyagent.rent",
+          "custom_domain": true
+        }
+      ],
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": {
+        "enabled": false,
+        "logs": { "enabled": false, "destinations": [] },
+        "traces": { "enabled": false, "destinations": [] }
+      }
+    }
+  },
   "vars": {
     "TURNSTILE_HOSTNAMES": "proxyagent.rent",
     "BASE_URL": "https://proxyagent.rent"

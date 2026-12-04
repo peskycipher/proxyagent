@@ -46,7 +46,8 @@ async function fresh() {
   const usersMod = await import("@/lib/users");
   const creditsMod = await import("@/lib/credits");
   const purchasesMod = await import("@/lib/purchases");
-  return { db: await dbMod.getDb(), ...usersMod, ...creditsMod, ...purchasesMod };
+  const settlementMod = await import("@/lib/settlement");
+  return { db: await dbMod.getDb(), ...usersMod, ...creditsMod, ...purchasesMod, ...settlementMod };
 }
 
 beforeEach(() => {
@@ -96,17 +97,19 @@ describe("db atomicity under fault injection", () => {
     expect(await m.balanceSeconds(uid)).toBe(10);
   });
 
-  it("confirmPurchase is atomic: credit failure leaves purchase pending and retry credits exactly once", async () => {
+  it("settlement is atomic: credit failure leaves purchase pending and retry credits exactly once", async () => {
     const m = await fresh();
     const uid = await m.createUser("d3@example.com", "password123");
     const p = await m.createPurchase(uid, 12, "btc");
     inj.failOn = "INSERT INTO credit_txns";
-    await expect(m.confirmPurchase(p.id, "uuid-1", 6253)).rejects.toThrow(/injected/i);
+    await expect(
+      m.settle({ purchaseId: p.id, reference: "uuid-1", receivedUsdCents: 6253 }),
+    ).rejects.toThrow(/injected/i);
     inj.failOn = null;
     expect((await m.getPurchase(p.id))!.status).toBe("pending"); // pre-fix bug: "confirmed"
     expect(await m.balanceSeconds(uid)).toBe(0);
-    const retry = await m.confirmPurchase(p.id, "uuid-2", 6253);
-    expect(retry!.credited).toBe(true);
+    const retry = await m.settle({ purchaseId: p.id, reference: "uuid-2", receivedUsdCents: 6253 });
+    expect(retry.status).toBe("confirmed");
     expect(await m.balanceSeconds(uid)).toBe(43200);
     expect((await m.txnsFor(uid)).length).toBe(1); // credited exactly once
   });

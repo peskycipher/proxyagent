@@ -58,3 +58,8 @@ that finishes in seconds.
 
 The Node relay in `../btcpay-relay.mjs` is the fallback when a Worker cannot be
 used; it has its own subprocess-free tests in `tests/relay.test.ts`.
+
+`tests/relay-conformance.test.ts` runs one admission table against both
+editions, so the two gates cannot drift. The onion is validated per request
+here because a Worker receives its secrets at runtime; the Node relay refuses
+at startup instead. That difference is deliberate and asserted there.

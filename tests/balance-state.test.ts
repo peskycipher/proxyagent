@@ -67,8 +67,10 @@ describe("presence redirect", () => {
     expect(presenceRedirect(401, 3600)).toBe("/login");
   });
 
-  it("sends a spent account to the portal on 402", () => {
-    expect(presenceRedirect(402, 3600)).toBe("/portal");
+  it("sends a spent account to the portal from the balance it reads", () => {
+    // The heartbeat does not bill, so it never answers 402; the spent state
+    // comes from the balance in the body.
+    expect(presenceRedirect(200, 0)).toBe("/portal");
   });
 
   it("reads the same spent boundary as the ledger, not a literal zero", () => {

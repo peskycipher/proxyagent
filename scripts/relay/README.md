@@ -19,16 +19,21 @@ Worker --https--> relay --socks5h--> tor --> <onion>.onion
 
 | Rule | Behaviour |
 | --- | --- |
-| Target | `ONION_URL` must be a `.onion` URL. Anything else refuses to start. |
+| Target | `ONION_URL` must be a v3 onion (56 base32 characters, `.onion`). Anything else refuses to start. |
 | Tor | `TOR_SOCKS` must answer at startup. There is no direct fallback. |
-| Auth | Every request needs `x-relay-token: <RELAY_TOKEN>`; `/healthz` also accepts `Authorization: Bearer`. |
+| Auth | Every request needs `x-relay-token: <RELAY_TOKEN>`, including `/healthz`. |
 | Paths | Only `/api/...` is forwarded. Everything else answers 404. |
 | Credentials | `Authorization` is forwarded untouched. The relay never holds the BTCPay API key and logs no header value. |
-| Method and body | Forwarded as received; the response streams back with its status and headers. |
+| Method and body | Forwarded as received; the response streams back with its status and headers, minus the onion. |
+| Anonymity | No log line names the onion. `Onion-Location` and any header value containing an onion are dropped from the response, because BTCPay advertises its own onion on proxied responses and a redirect's `Location` can carry the same name. |
 
 Two separate secrets, on purpose. `RELAY_TOKEN` authenticates the caller to the
 relay. `BTCPAY_API_KEY` authenticates the relay's request to BTCPay and stays
 with the app. Sharing one value would make the relay a key holder for nothing.
+
+The app refuses a relay URL without `BTCPAY_RELAY_TOKEN`, and refuses a plain
+`http://` relay URL. Both are fail-closed: the coin picker hides XMR rather than
+falling back to a direct hop that the onion gate never inspected.
 
 ## Run
 
@@ -63,9 +68,18 @@ press, not in the chat path.
 npm test -- tests/relay.test.ts
 ```
 
-The suite covers the three startup guards, the auth and path gates, and a
+The suite covers the three startup guards, the auth and path gates, a
 forwarding test against a SOCKS5 stand-in that asserts the onion hostname is
-handed to the proxy unresolved (`socks5h`), not resolved locally.
+handed to the proxy unresolved (`socks5h`), and a response test asserting that
+an `Onion-Location` header and any onion-bearing `Location` are dropped while
+an unrelated header survives. It also asserts the relay's own log lines never
+contain the onion.
+
+`tests/relay-conformance.test.ts` holds this relay's admission decision equal to
+the Worker edition's: the same table runs against `admit` in both files, so a
+rule added to one and missed in the other fails CI. The one deliberate
+difference is that this process validates the onion at startup (it can fail
+early) while the Worker validates per request (its secret arrives at runtime).
 
 `scripts/btcpay-store.sh` also reads the store through either path: give it the
 onion and it uses Tor, or give it the relay URL plus `BTCPAY_RELAY_TOKEN`.

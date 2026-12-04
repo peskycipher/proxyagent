@@ -108,7 +108,7 @@ async function fresh() {
   const usersMod = await import("@/lib/users");
   const creditsMod = await import("@/lib/credits");
   const lockMod = await import("@/lib/chat/chat-lock");
-  const presenceMod = await import("@/lib/chat/chat-presence");
+  const clockMod = await import("@/lib/chat/billable-seconds");
   const mod = await import("@/lib/chat/billed-stream");
   // Loaded in the same fresh registry: the routes then share this DB handle.
   const chatRoute = await import("@/app/api/chat/route");
@@ -118,7 +118,7 @@ async function fresh() {
     ...usersMod,
     ...creditsMod,
     ...lockMod,
-    ...presenceMod,
+    ...clockMod,
     ...mod,
     chat: chatRoute,
     llama: llamaRoute,
@@ -165,7 +165,7 @@ describe("billedStreamGate", () => {
 });
 
 describe("BilledStream cleanup", () => {
-  it("bills metered time once, resumes the page clock, releases the lock", async () => {
+  it("bills model time once and releases the lock", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     const m = await fresh();
@@ -179,14 +179,46 @@ describe("BilledStream cleanup", () => {
     await bs.cleanup((billed) => void finalizes.push(billed));
     expect(finalizes).toEqual([10]); // ceil(10s)
     expect(await m.balanceSeconds(uid)).toBe(90);
-    const open = (await m.db.get<{ open_billed_at: number }>(
-      "SELECT open_billed_at FROM users WHERE id = ?", uid))!;
-    expect(open.open_billed_at).toBe(1_010_000); // page clock unfrozen at now()
     expect(await m.acquireChatLock(uid)).not.toBeNull(); // lock released
     // idempotent: second cleanup neither bills nor finalizes
     await bs.cleanup((billed) => void finalizes.push(billed));
     expect(finalizes).toEqual([10]);
     expect(await m.balanceSeconds(uid)).toBe(90);
+  });
+
+  it("bills nothing for time before metering starts (warmup is free)", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const m = await fresh();
+    const uid = await m.createUser("bs7@example.com", "password123");
+    await m.credit(uid, 100, "purchase:t");
+    const lease = (await m.acquireChatLock(uid))!;
+    const bs = new m.BilledStream({ source: "chat", userId: uid, chatId: "chat_t", balance: 100, debitRef: "chat:t", lease });
+    // Five minutes of cold-start warmup, then the upstream accepts.
+    vi.advanceTimersByTime(300_000);
+    bs.startMetering();
+    vi.advanceTimersByTime(4_000);
+    const finalizes: number[] = [];
+    await bs.cleanup((billed) => void finalizes.push(billed));
+    expect(finalizes).toEqual([4]); // only model time
+    expect(await m.balanceSeconds(uid)).toBe(96);
+  });
+
+  it("does not let warmup consume the stop-loss budget", async () => {
+    vi.useFakeTimers();
+    const m = await fresh();
+    const uid = await m.createUser("bs8@example.com", "password123");
+    const lease = (await m.acquireChatLock(uid))!;
+    const bs = new m.BilledStream({ source: "chat", userId: uid, chatId: "chat_t", balance: 3, debitRef: "chat:t", lease });
+    // Three seconds of balance: a 60s cold start must not abort anything.
+    vi.advanceTimersByTime(60_000);
+    expect(bs.aborter.signal.aborted).toBe(false);
+    bs.startMetering();
+    vi.advanceTimersByTime(2_000);
+    expect(bs.aborter.signal.aborted).toBe(false);
+    vi.advanceTimersByTime(1_100);
+    expect(bs.aborter.signal.aborted).toBe(true);
+    await bs.cleanup();
   });
 
   it("no meter → zero billing, teardown still releases the lock", async () => {
@@ -202,13 +234,14 @@ describe("BilledStream cleanup", () => {
     expect(await m.acquireChatLock(uid)).not.toBeNull();
   });
 
-  it("stop-loss aborts when usage outlives the starting balance", async () => {
+  it("stop-loss aborts when billed time outlives the starting balance", async () => {
     vi.useFakeTimers();
     const m = await fresh();
     const uid = await m.createUser("bs6@example.com", "password123");
     const lease = (await m.acquireChatLock(uid))!;
     const bs = new m.BilledStream({ source: "llamaproxy", userId: uid, chatId: "chat_t", balance: 3, debitRef: "llamaproxy:t", lease });
     expect(bs.aborter.signal.aborted).toBe(false);
+    bs.startMetering();
     vi.advanceTimersByTime(3_000);
     expect(bs.aborter.signal.aborted).toBe(true);
   });

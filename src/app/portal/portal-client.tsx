@@ -4,7 +4,7 @@ import { useState } from "react";
 import { signOut } from "next-auth/react";
 import PurchaseCard from "@/components/payment/purchase-card";
 import { balanceState } from "@/lib/balance-state";
-import { coinLabel, fmt, type Tier } from "@/lib/payment-display";
+import { coinLabel, fmt, purchaseDate, type Tier } from "@/lib/payment-display";
 
 interface PastPurchase {
   id: string;
@@ -72,7 +72,7 @@ export default function PortalClient({
                 <tr key={p.id}>
                   <td style={{ padding: "6px 0" }}>{fmt(p.seconds)}</td>
                   <td className="muted">{coinLabel(p.coin)}</td>
-                  <td className="muted">{new Date(p.createdAt).toLocaleDateString()}</td>
+                  <td className="muted">{purchaseDate(p.createdAt)}</td>
                   <td style={{ textAlign: "right" }}>
                     ${(p.amountUsdCents / 100).toFixed(2)}{" "}
                     <span style={{ color: p.status === "confirmed" ? "var(--accent)" : "var(--muted)" }}>({p.status})</span>

@@ -6,8 +6,8 @@
  * - `warmup` runs before `BilledStream.startMetering()`, so it is free.
  * - `thinking` and `answering` run after it, so every second is billed.
  *
- * Billing starts when the upstream stream opens, not when the first content
- * token arrives. The old free-form status strings rendered "Nothing is charged
+ * Billing starts when the upstream accepts the request, not when the first
+ * content token arrives. The old free-form status strings rendered "Nothing is charged
  * until it starts answering" beside the thinking line, which was false: the
  * meter had already started. Copy about money states the mechanism, so it is
  * written once, here.

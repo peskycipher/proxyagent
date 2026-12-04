@@ -171,10 +171,10 @@ export async function POST(req: Request) {
 
         send("chat_meta", { chatId: effectiveChatId });
 
-        // Billing starts here — warmup time is free for the user; the
-        // page-open meter freezes (the stream meter owns these seconds).
-        // Every second from here is billed, including the wait before the
-        // first delta arrives, so the wait must stop calling itself free.
+        // Billing starts here — the upstream accepted the request, and the
+        // wait before the first delta is model time like any other. Warmup
+        // above was free. This is the same start point the llama-ui proxy
+        // uses, so neither route can be a cheaper path.
         bs.startMetering();
         setPhase("thinking");
 

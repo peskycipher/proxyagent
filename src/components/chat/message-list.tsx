@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import type { Message } from "./types";
 import { streamPhaseCopy, type StreamPhase } from "@/lib/chat/stream-phase";
+import { Markdown } from "@/components/chat/markdown";
 
 /** The scrolling transcript: empty state, bubbles, phase/error notes. */
 export default function MessageList({
@@ -28,7 +29,10 @@ export default function MessageList({
         {messages.map((m, i) => (
           <div key={i} className={`msg-row${m.role === "user" ? " user" : ""}`}>
             <div className={`msg-bubble${m.role === "user" ? " user" : ""}`}>
-              {m.content}
+              {/* Assistant output is markdown. A user's own message is shown as
+                  they typed it: reinterpreting their words as markup would
+                  mangle a message that happens to contain an asterisk. */}
+              {m.role === "assistant" ? <Markdown content={m.content} /> : m.content}
               {m.role === "assistant" && !m.content && streaming && <span className="muted">…</span>}
             </div>
           </div>

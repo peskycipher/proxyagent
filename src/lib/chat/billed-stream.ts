@@ -1,16 +1,19 @@
 /**
  * Shared billing-stream lifecycle for /api/chat and the /llama-ui completion
  * proxy: per-account chat lock, balance gate, stop-loss abort capped at the
- * pre-stream balance, lock heartbeat, and the once-guarded teardown —
- * meter, debit of real usage, unfreeze the page-open clock, route finalize,
- * release the lock. The upstream stream is read by one shared pump here
- * (pumpOpenAiSse, and its byte-forwarding twin pipeOpenAiSse), so the delta
- * loop, the captured transcript text, and the stop-loss signal are written
- * and tested once; routes only translate deltas into their own output. The
- * lifecycle lives here so billing/lock semantics change in exactly one place.
+ * admission balance, lock heartbeat, and the once-guarded teardown —
+ * billable seconds, debit, route finalize, release the lock. The upstream
+ * stream is read by one shared pump here (pumpOpenAiSse, and its byte-
+ * forwarding twin pipeOpenAiSse), so the delta loop, the captured transcript
+ * text, and the stop-loss signal are written and tested once; routes only
+ * translate deltas into their own output. The lifecycle lives here so
+ * billing/lock semantics change in exactly one place.
+ *
+ * Billing basis: model time only (ADR-0001). The clock starts when the
+ * upstream accepts the request and stops at teardown; warmup, page-open
+ * time, and idle tabs are never billed.
  */
-import { Meter } from "@/lib/meter";
-import { pauseStream, resumeStream } from "@/lib/chat/chat-presence";
+import { openClock, clockSeconds, clockRemainingMs, type BillingClock } from "@/lib/chat/billable-seconds";
 import {
   acquireChatLock,
   releaseChatLock,
@@ -308,16 +311,15 @@ export interface BilledStreamOpts {
 export class BilledStream {
   readonly aborter = new AbortController();
   /** null until billing starts — warmup time is free for the user. */
-  private meter: Meter | null = null;
-  private readonly stopLoss: ReturnType<typeof setTimeout>;
+  private clock: BillingClock | null = null;
+  private stopLoss?: ReturnType<typeof setTimeout>;
   private readonly heartbeat: ReturnType<typeof setInterval>;
   private cleanedUp = false;
 
   constructor(private p: BilledStreamOpts) {
-    this.stopLoss = setTimeout(
-      () => this.aborter.abort(),
-      Math.max(1, p.balance) * 1000,
-    );
+    // The stop-loss is armed when billing starts, not at construction: a
+    // clock that bills nothing must not be capped by the balance it is not
+    // spending. Warmup can legitimately run for minutes with no charge.
     // Keep the chat lock alive while the stream runs, renewing well inside
     // its TTL so a minutes-long stream never expires mid-flight.
     this.heartbeat = setInterval(() => {
@@ -337,18 +339,29 @@ export class BilledStream {
     }, CHAT_LOCK_RENEW_INTERVAL_MS);
   }
 
-  /** Meter starts when the upstream stream opens; the page-open meter freezes. */
+  /**
+   * Billing starts when the upstream accepts the request. Both routes call
+   * this at the same point, so a reply's wait and its tokens are charged on
+   * one rule. Idempotent; the stop-loss is armed here, never at construction.
+   */
   startMetering(): void {
-    if (this.meter) return;
-    this.meter = new Meter();
-    pauseStream(this.p.userId);
+    if (this.clock) return;
+    this.clock = openClock(this.p.balance);
+    this.stopLoss = setTimeout(
+      () => this.aborter.abort(),
+      Math.max(1, clockRemainingMs(this.clock)),
+    );
   }
 
   /**
-   * Idempotent teardown: stop the meter, debit actual usage, unfreeze the
-   * page clock, run `finalize` (transcript persistence / final SSE events),
-   * then release the lock. The lock is released even when billing failed —
-   * a stuck lock would block this user's next message until the TTL lapses.
+   * Idempotent teardown: stop billing, debit actual usage, run `finalize`
+   * (transcript persistence / final SSE events), then release the lock. The
+   * lock is released even when billing failed — a stuck lock would block this
+   * user's next message until the TTL lapses.
+   *
+   * Billing is one call into the billable-seconds module: whole seconds from
+   * metering start, capped at the admission balance. The cap is why teardown
+   * can never be skipped by a refused debit.
    */
   async cleanup(
     finalize?: (billed: number) => void | Promise<void>,
@@ -358,17 +371,11 @@ export class BilledStream {
     clearTimeout(this.stopLoss);
     let billed = 0;
     try {
-      // The stop-loss timer fires at the starting balance, but the meter
-      // rounds up: a 1-second balance measured at 1.0-1.99 s stops at 2. The
-      // guard would then refuse the debit and skip the transcript row for a
-      // stream that really ran. Bill at most what the stop-loss allowed, in
-      // whole seconds, so teardown always completes and no account overdraws.
-      const cap = Math.max(0, Math.floor(this.p.balance));
-      billed = Math.min(this.meter?.stop() ?? 0, cap);
+      // The clock was opened at the admission balance; billing never exceeds
+      // it, so the guarded debit always has the seconds it is asked for and
+      // teardown always completes.
+      billed = this.clock ? clockSeconds(this.clock) : 0;
       if (billed > 0) await debit(this.p.userId, billed, this.p.debitRef);
-      // Unfreeze the page-open clock at now() — stream time was billed by the
-      // stream meter above, so no window is charged twice.
-      await resumeStream(this.p.userId, Date.now());
       await finalize?.(billed);
     } catch (e) {
       // debit failure: log loudly, but the stream is already over

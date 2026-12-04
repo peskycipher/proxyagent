@@ -16,6 +16,9 @@ import path from "node:path";
  */
 
 const RELAY = path.join(process.cwd(), "scripts/relay/btcpay-relay.mjs");
+/** A v3 onion name, the only shape both relays accept. */
+const ONION = `${"a".repeat(56)}.onion`;
+const ONION_URL = `http://${ONION}`;
 const children: ChildProcess[] = [];
 const servers: Array<Server | NetServer> = [];
 
@@ -60,7 +63,12 @@ function startRelay(env: Record<string, string>) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   children.push(child);
-  return child;
+  // Keep every log line: the relay's own logs are a place the onion must never
+  // appear, so the tests need to read them.
+  let output = "";
+  child.stdout?.on("data", (d: Buffer) => (output += d.toString()));
+  child.stderr?.on("data", (d: Buffer) => (output += d.toString()));
+  return { child, output: () => output };
 }
 
 function exitWithin(env: Record<string, string>): { code: number | null; stderr: string } {
@@ -98,7 +106,7 @@ describe("relay startup guards", () => {
   });
 
   it("refuses to start without its own token", () => {
-    const r = exitWithin({ ONION_URL: "http://abc.onion", RELAY_TOKEN: "", TOR_SOCKS: "127.0.0.1:1" });
+    const r = exitWithin({ ONION_URL, RELAY_TOKEN: "", TOR_SOCKS: "127.0.0.1:1" });
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/RELAY_TOKEN/);
   });
@@ -106,7 +114,7 @@ describe("relay startup guards", () => {
   it("refuses to start when Tor does not answer", () => {
     // No fallback path exists, so a dead SOCKS port stops the process rather
     // than letting payment traffic leave on clearnet.
-    const r = exitWithin({ ONION_URL: "http://abc.onion", RELAY_TOKEN: "t", TOR_SOCKS: "127.0.0.1:1" });
+    const r = exitWithin({ ONION_URL, RELAY_TOKEN: "t", TOR_SOCKS: "127.0.0.1:1" });
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/tor socks port does not answer/);
   });
@@ -119,7 +127,7 @@ describe("relay gates and forwarding", () => {
     // A SOCKS listener that accepts and hangs: startup passes, no forward can.
     servers.push(createNetServer(() => {}).listen(socksPort));
 
-    startRelay({ ONION_URL: "http://abc.onion", RELAY_TOKEN: "secret", PORT: String(relayPort), TOR_SOCKS: `127.0.0.1:${socksPort}` });
+    startRelay({ ONION_URL, RELAY_TOKEN: "secret", PORT: String(relayPort), TOR_SOCKS: `127.0.0.1:${socksPort}` });
     await waitForPort(relayPort);
 
     expect((await get(relayPort, "/api/v1/stores")).status).toBe(401);
@@ -184,8 +192,8 @@ describe("relay gates and forwarding", () => {
       }).listen(socksPort),
     );
 
-    startRelay({
-      ONION_URL: "http://abc.onion",
+    const relay = startRelay({
+      ONION_URL,
       RELAY_TOKEN: "rel",
       PORT: String(relayPort),
       TOR_SOCKS: `127.0.0.1:${socksPort}`,
@@ -223,6 +231,213 @@ describe("relay gates and forwarding", () => {
     expect(echoed.auth).toBe("token btcpay-key");
     expect(echoed.body).toBe(payload);
     // socks5h: the proxy, not the local resolver, gets the onion name.
-    expect(requestedHost).toBe("abc.onion");
+    expect(requestedHost).toBe(ONION);
+
+    // The onion is what the relay is for; it must not also appear in a log.
+    const logs = relay.output();
+    expect(logs).toContain("relay listening");
+    expect(logs).not.toContain(ONION);
+    expect(logs).not.toContain(ONION.split(".")[0]);
+  });
+
+  it("keeps XMR, drops other methods, and strips the onion link from the body", async () => {
+    // The store sells only XMR here. BTCPay echoes its enabled methods in the
+    // response body, which a header scrub cannot see, so the body is filtered.
+    const socksPort = await freePort();
+    const upstreamPort = await freePort();
+    const relayPort = await freePort();
+    const onion = `${"f".repeat(56)}.onion`;
+
+    servers.push(
+      createServer((_req, res) => {
+        const body = JSON.stringify({
+          id: "inv-1",
+          amount: "41.82",
+          status: "New",
+          checkoutLink: `http://${onion}/i/inv-1`,
+          paymentMethods: [
+            { paymentMethodId: "XMR-CHAIN", currency: "XMR", destination: "8ABC" },
+            { paymentMethodId: "BTC-CHAIN", currency: "BTC", destination: "bc1q" },
+            { paymentMethodId: "BTC-LN", currency: "BTC", paymentLink: "lnbc1" },
+          ],
+          checkout: {
+            defaultPaymentMethod: "BTC-CHAIN",
+            paymentMethods: [{ paymentMethodId: "BTC-CHAIN" }],
+            redirectURL: "https://app.test/portal",
+          },
+        });
+        res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
+        res.end(body);
+      }).listen(upstreamPort),
+    );
+    servers.push(
+      createNetServer((socket) => {
+        let stage = "greet";
+        socket.on("data", () => {
+          if (stage === "greet") {
+            socket.write(Buffer.from([5, 0]));
+            stage = "req";
+            return;
+          }
+          if (stage !== "req") return;
+          socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+          const up = connect(upstreamPort, "127.0.0.1");
+          up.on("connect", () => {
+            socket.removeAllListeners("data");
+            socket.pipe(up);
+            up.pipe(socket);
+          });
+          stage = "done";
+        });
+      }).listen(socksPort),
+    );
+
+    startRelay({ ONION_URL, RELAY_TOKEN: "rel", PORT: String(relayPort), TOR_SOCKS: `127.0.0.1:${socksPort}` });
+    await waitForPort(relayPort);
+
+    const res = await get(relayPort, "/api/v1/stores/store-1/invoices", { "x-relay-token": "rel" });
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as Record<string, unknown>;
+
+    // The onion never reaches the caller, in any field.
+    expect(res.body).not.toContain(onion);
+    expect(body.checkoutLink).toBeUndefined();
+
+    // Only the XMR method survives, and its payable fields are intact.
+    const methods = body.paymentMethods as Array<Record<string, string>>;
+    expect(methods.map((m) => m.paymentMethodId)).toEqual(["XMR-CHAIN"]);
+    expect(methods[0]!.destination).toBe("8ABC");
+
+    // A default pointing at a removed method is removed, not left dangling.
+    const checkout = body.checkout as Record<string, unknown>;
+    expect(checkout.defaultPaymentMethod).toBeUndefined();
+    expect(checkout.paymentMethods).toEqual([]);
+    // Unrelated data is preserved: the scrub is not a wholesale rewrite.
+    expect(checkout.redirectURL).toBe("https://app.test/portal");
+    expect(body.amount).toBe("41.82");
+  });
+
+  it("keeps a method's payments array, which is where confirmations live", async () => {
+    // Regression, and the reason confirmations froze at zero: the allow-list
+    // filtered every array as if its entries were payment methods. A method's
+    // `payments` entries carry no paymentMethodId, so they were deleted -- and
+    // with them the only field that says how many blocks have confirmed.
+    const socksPort = await freePort();
+    const upstreamPort = await freePort();
+    const relayPort = await freePort();
+    const txid = "0c3bc7336b19a3c5249afb78bf06f3f1e3f4f8f65dff4429b79350ded675c2bb";
+
+    servers.push(
+      createServer((_req, res) => {
+        const body = JSON.stringify([
+          {
+            paymentMethodId: "XMR-CHAIN",
+            currency: "XMR",
+            destination: "8ABC",
+            amount: "0.0125",
+            due: "0",
+            paymentMethodPaid: "0.0125",
+            payments: [
+              {
+                id: `${txid}#0#11`,
+                receivedDate: 1796377797,
+                value: "0.012500358712",
+                status: "Settled",
+                confirmations: 4,
+                destination: "8ABC",
+              },
+            ],
+            additionalData: { invoiceSettledConfirmationThreshold: 10 },
+          },
+          { paymentMethodId: "BTC-CHAIN", currency: "BTC", destination: "bc1q" },
+        ]);
+        res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
+        res.end(body);
+      }).listen(upstreamPort),
+    );
+    servers.push(
+      createNetServer((socket) => {
+        let stage = "greet";
+        socket.on("data", () => {
+          if (stage === "greet") { socket.write(Buffer.from([5, 0])); stage = "req"; return; }
+          if (stage !== "req") return;
+          socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+          const up = connect(upstreamPort, "127.0.0.1");
+          up.on("connect", () => {
+            socket.removeAllListeners("data");
+            socket.pipe(up);
+            up.pipe(socket);
+          });
+          stage = "done";
+        });
+      }).listen(socksPort),
+    );
+
+    startRelay({ ONION_URL, RELAY_TOKEN: "rel", PORT: String(relayPort), TOR_SOCKS: `127.0.0.1:${socksPort}` });
+    await waitForPort(relayPort);
+
+    const res = await get(relayPort, "/api/v1/invoices/inv-1/payment-methods", { "x-relay-token": "rel" });
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as Array<Record<string, unknown>>;
+
+    // The disallowed method is gone; the XMR method survives.
+    expect(body.map((m) => m.paymentMethodId)).toEqual(["XMR-CHAIN"]);
+    const payments = body[0]!.payments as Array<Record<string, unknown>>;
+    // The transaction row survives, with the count and the txid intact.
+    expect(payments).toHaveLength(1);
+    expect(payments[0]!.confirmations).toBe(4);
+    expect(String(payments[0]!.id)).toContain(txid);
+  });
+
+  it("drops Onion-Location and any header naming the onion", async () => {
+    // BTCPay advertises its own onion on proxied responses. Forwarding it would
+    // hand the server's identity to every caller that reaches this relay.
+    const socksPort = await freePort();
+    const upstreamPort = await freePort();
+    const relayPort = await freePort();
+    const onion = `${"c".repeat(56)}.onion`;
+
+    servers.push(
+      createServer((_req, res) => {
+        res.writeHead(302, {
+          location: `http://${onion}/i/inv-1`,
+          "onion-location": `http://${onion}/`,
+          "content-type": "text/plain",
+          "x-keep": "yes",
+        });
+        res.end("moved");
+      }).listen(upstreamPort),
+    );
+    servers.push(
+      createNetServer((socket) => {
+        let stage = "greet";
+        socket.on("data", () => {
+          if (stage === "greet") {
+            socket.write(Buffer.from([5, 0]));
+            stage = "req";
+            return;
+          }
+          if (stage !== "req") return;
+          socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+          const up = connect(upstreamPort, "127.0.0.1");
+          up.on("connect", () => {
+            socket.removeAllListeners("data");
+            socket.pipe(up);
+            up.pipe(socket);
+          });
+          stage = "done";
+        });
+      }).listen(socksPort),
+    );
+
+    startRelay({ ONION_URL, RELAY_TOKEN: "rel", PORT: String(relayPort), TOR_SOCKS: `127.0.0.1:${socksPort}` });
+    await waitForPort(relayPort);
+
+    const res = await get(relayPort, "/api/v1/invoices/inv-1", { "x-relay-token": "rel" });
+    expect(res.status).toBe(302);
+    // The innocuous header survives; both onion-bearing ones are gone.
+    expect(res.headers["x-keep"]).toBe("yes");
+    expect(res.headers["onion-location"]).toBeUndefined();
+    expect(res.headers.location).toBeUndefined();
   });
 });

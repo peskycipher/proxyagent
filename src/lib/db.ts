@@ -253,7 +253,13 @@ function ensureD1Schema(d1: D1Like): Promise<unknown> {
  */
 const COMPATIBILITY_PASS = [
   "ALTER TABLE purchases ADD COLUMN nonce TEXT",
-  // Page-open metering clock (ms timestamp of last presence billing tick).
+  // The rail's settlement reference (CryptAPI uuid, BTCPay invoice id,
+  // reconciliation ref). Separate from gateway_ref, which keeps the rail's
+  // charge id so reconciliation can still poll it after settlement.
+  "ALTER TABLE purchases ADD COLUMN settlement_ref TEXT",
+  // Retired page-open billing clock (ADR-0001: billing is model time only).
+  // No code writes or reads it; the column stays because the compatibility
+  // pass can only add columns, and a drop would need its own migration step.
   "ALTER TABLE users ADD COLUMN open_billed_at INTEGER",
   // Profile picture as a small data URL (client resized to ≤128px).
   "ALTER TABLE users ADD COLUMN avatar TEXT",
@@ -307,6 +313,8 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
   balance_seconds INTEGER NOT NULL DEFAULT 0 CHECK (balance_seconds >= 0),
+  -- Retired page-open billing clock (ADR-0001). Kept so databases that have
+  -- it continue to match the declaration; nothing reads or writes it.
   open_billed_at INTEGER,
   avatar TEXT,
   username TEXT,
@@ -317,6 +325,7 @@ CREATE TABLE IF NOT EXISTS purchases (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
   gateway_ref TEXT,
+  settlement_ref TEXT,
   coin TEXT NOT NULL,
   address_in TEXT,
   seconds INTEGER NOT NULL,

@@ -4,8 +4,8 @@ import { requireUser, unauthorized } from "@/lib/route-session";
 import { convertUsdToCoin, createCharge, getQrcode, payoutWalletFor, purchasableCoins } from "@/lib/gateway";
 import {
   BTCPAY_COINS,
-  amountFromSmallestUnit,
   btcpayConfig,
+  coinAmountFromPaymentMethod,
   createInvoice,
   invoicePaymentMethods,
 } from "@/lib/btcpay";
@@ -31,6 +31,12 @@ export async function POST(req: Request) {
     tierFor(hours); // throws on unknown tiers
   } catch {
     return NextResponse.json({ error: "unknown block size" }, { status: 400 });
+  }
+
+  // A coin the shop does not offer is not purchasable even when its wallet is
+  // configured: the picker is the visible surface, this is the enforceable one.
+  if (!purchasableCoins().includes(coin)) {
+    return NextResponse.json({ error: "coin not supported" }, { status: 400 });
   }
 
   // One rail per coin: BTCPay pays XMR, CryptAPI pays everything else and
@@ -80,10 +86,13 @@ export async function POST(req: Request) {
         cfg,
       });
       // BTCPay assigns the address; read it back so the panel shows one
-      // address with the exact amount, exactly like the CryptAPI path.
+      // address with the exact amount, exactly like the CryptAPI path. The
+      // payment-method amount is already in coin units; `due` is the same
+      // figure when nothing has been paid yet, so prefer it when present.
       const [method] = await invoicePaymentMethods(cfg, invoice.id, coin);
       if (!method) throw new Error(`no ${coin.toUpperCase()} payment method on the invoice`);
-      const coinAmount = amountFromSmallestUnit(method.amount, coin);
+      const coinAmount = coinAmountFromPaymentMethod(method.due || method.amount);
+      if (coinAmount <= 0) throw new Error(`btcpay returned no ${coin.toUpperCase()} amount to pay`);
       await attachCharge(purchase.id, method.destination, invoice.id);
       // Monero has no address QR endpoint here; the address is the payload.
       return NextResponse.json({

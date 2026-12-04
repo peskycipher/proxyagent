@@ -78,7 +78,7 @@ jobs:
           BASE_URL: ${{ vars.PROD_BASE_URL }}
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
           GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
-          GITHUB_CLIENT_ID: ${{ vars.GITHUB_CLIENT_ID }}
+          GITHUB_CLIENT_ID: ${{ vars.SSO_GITHUB_CLIENT_ID }}
           AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
 
       - name: Validate

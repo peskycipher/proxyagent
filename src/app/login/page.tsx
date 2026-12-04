@@ -1,6 +1,12 @@
 import { Suspense } from "react";
 import LoginForm from "./login-form";
 
+// Rendered per request. The SSO buttons depend on runtime secrets, and a
+// prerendered copy is served with a year-long `s-maxage`, so a page cached
+// under one set of keys outlives any rotation. A few extra renders of a login
+// form cost nothing next to a form whose sitekey no longer matches its secret.
+export const dynamic = "force-dynamic";
+
 export default function LoginPage() {
   const oauth = {
     google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),

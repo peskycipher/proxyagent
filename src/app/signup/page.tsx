@@ -1,6 +1,10 @@
 import { Suspense } from "react";
 import SignupForm from "./signup-form";
 
+// Same reason as /login: the SSO buttons read runtime secrets, and a
+// prerendered copy is cached rather than re-rendered.
+export const dynamic = "force-dynamic";
+
 export default function SignupPage() {
   const oauth = {
     google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),

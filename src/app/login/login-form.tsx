@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
 import { pathOnlyNext } from "@/lib/safe-next";
 import GitHubMark from "@/components/github-mark";
 import GoogleMark from "@/components/google-mark";
-import Turnstile from "@/components/turnstile";
+import Turnstile, { type CaptchaTokenSource } from "@/components/turnstile";
 
 const OAUTH_ERRORS: Record<string, string> = {
   OAuthSignin: "Could not start the sign-in provider. Try again.",
@@ -41,26 +41,42 @@ export default function LoginForm({
   const [captchaToken, setCaptchaToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Tokens are single-use and expire in ~5 minutes. The one the widget solved at
+  // mount is therefore not a reliable thing to submit: a second attempt after a
+  // failure, or simply a form filled in slowly, would send a spent or expired
+  // token and be rejected as a captcha failure. Ask for a fresh one per submit.
+  const captcha = useRef<CaptchaTokenSource>(null);
 
   const oauthError = OAUTH_ERRORS[params.get("error") ?? ""];
   // Path-form only: an absolute or protocol-relative next would open-redirect
   // the just-authenticated user to another origin.
   const next = pathOnlyNext(params.get("next"), "/portal");
   const captchaRequired = Boolean(turnstileSiteKey);
-  const captchaOk = !captchaRequired || Boolean(captchaToken);
+  // A token is single-use: the first submit spends it, so every later attempt
+  // must ask the widget for a new one. Without this, a second try after any
+  // failure could never succeed.
+  const [tokenSpent, setTokenSpent] = useState(false);
+  const captchaReady = !captchaRequired || (Boolean(captchaToken) && !tokenSpent);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!captchaOk) {
-      setError("Please complete the captcha.");
-      return;
-    }
     setBusy(true);
     setError("");
+    let token = tokenSpent ? "" : captchaToken;
+    if (captchaRequired && !token) {
+      try {
+        token = await captcha.current?.requestToken() ?? "";
+      } catch {
+        setError("Captcha verification failed — refresh and try again.");
+        setBusy(false);
+        return;
+      }
+    }
+    if (captchaRequired) setTokenSpent(true);
     const res = await signIn("credentials", {
       email,
       password,
-      ...(captchaToken ? { turnstileToken: captchaToken } : {}),
+      ...(token ? { turnstileToken: token } : {}),
       redirect: false,
     });
     if (res?.error) {
@@ -111,9 +127,17 @@ export default function LoginForm({
         <form onSubmit={submit} style={{ display: "grid", gap: 12 }}>
           <input className="input" type="email" placeholder="Email" name="email" id="login-email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
           <input className="input" type="password" placeholder="Password" name="password" id="login-password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          <Turnstile siteKey={turnstileSiteKey} action="login" onToken={setCaptchaToken} />
+          <Turnstile
+            ref={captcha}
+            siteKey={turnstileSiteKey}
+            action="login"
+            onToken={(t) => {
+              setCaptchaToken(t);
+              setTokenSpent(false);
+            }}
+          />
           {error && <div className="error">{error}</div>}
-          <button className="btn btn-primary" disabled={busy || !captchaOk} type="submit">{busy ? "Logging in…" : "Log in"}</button>
+          <button className="btn btn-primary" disabled={busy || !captchaReady} type="submit">{busy ? "Logging in…" : "Log in"}</button>
         </form>
         <p className="muted" style={{ marginTop: 16 }}>
           No account? <Link href="/signup">Sign up</Link>
